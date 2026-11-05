@@ -579,8 +579,30 @@ impl<'a> Populator<'a> {
             body = inner.as_ref();
         }
         crate::codegen::effect_position::is_effectful(body, &|node| {
-            (self.plan.call(node.id)).is_some_and(CallEffectInfo::is_cps_call)
-                || util::collect_effect_call(node).is_some()
+            self.call_performs(node) || util::collect_effect_call(node).is_some()
+        })
+    }
+
+    /// Whether a classified call performs an effect, as opposed to only
+    /// using the CPS calling convention. A call with static effects
+    /// performs. A call whose effects are only its open row (an
+    /// effect-polymorphic function such as `List.map`) performs what that
+    /// row is instantiated to at this call, read off the head's recorded
+    /// type: `map f xs` with a pure `f` does not perform. With no recorded
+    /// type the call counts as performing.
+    fn call_performs(&self, node: &Expr) -> bool {
+        let Some(abi) = self.plan.call(node.id).and_then(CallEffectInfo::cps_call_abi) else {
+            return false;
+        };
+        let Some(evidence) = &abi.evidence else {
+            return false;
+        };
+        if !evidence.static_slots().is_empty() || !evidence.is_open() {
+            return true;
+        }
+        let (head, args) = peel_app(node);
+        self.node_type(head.id).is_none_or(|ty| {
+            crate::codegen::lower::tagged_consumed_arrows_effectful(ty, args.len())
         })
     }
 

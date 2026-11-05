@@ -8664,3 +8664,22 @@ result () = {
 "#;
     check_result_string("entries_lifted_when_arms_can_suspend", src, "126 0");
 }
+
+// The `Show`/`Debug` method of a tuple is a lambda made by elaboration, with
+// no type of its own, so whether it is an effectful (tagged) closure is read
+// off its body. The inlined `List` method calls `map debug xs`: `map` uses
+// the CPS convention because of its open row, but with a pure callback it
+// performs nothing. Counting that call as performing made the method a
+// tagged closure, which `dbg` (a builtin that calls the method directly)
+// could not call: "tried to call a value that is not a function".
+#[test]
+fn tuple_debug_with_a_list_element_is_a_pure_function() {
+    let_poly_int(
+        "tuple_debug_list_element",
+        r#"  dbg (1, [2])
+  dbg ([2], 1)
+  dbg (Just [(1, [2])], "x")
+  if debug (1, [2]) == "(1, [2])" then 7 else 0"#,
+        7,
+    );
+}
