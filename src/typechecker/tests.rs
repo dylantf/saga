@@ -2629,6 +2629,28 @@ fn non_exhaustive_case_on_prelude_types() {
 }
 
 #[test]
+fn mismatch_messages_name_the_wanted_type_as_expected() {
+    // The annotation or signature is what is expected; the expression's own
+    // type is what it got.
+    for src in [
+        // A body against its signature.
+        "fun f : Int -> String\nf n = n",
+        // A `let` annotation.
+        "fun f : Unit -> String\nf () = {\n  let x : String = 1\n  x\n}",
+        // An ascription.
+        "fun f : Unit -> String\nf () = (1 : String)",
+        // An argument against its parameter.
+        "fun g : String -> String\ng s = s\nfun f : Unit -> String\nf () = g 1",
+    ] {
+        let err = check(src).err().unwrap_or_else(|| panic!("expected an error for:\n{src}"));
+        assert_eq!(
+            err.message, "type mismatch: expected String, got Int",
+            "for:\n{src}"
+        );
+    }
+}
+
+#[test]
 fn let_with_a_refutable_pattern_needs_assert() {
     let err = check("fun f : Maybe Int -> Int\nf m = {\n  let Just(x) = m\n  x\n}")
         .err()

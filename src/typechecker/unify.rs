@@ -386,12 +386,7 @@ impl Checker {
                 let names1: Vec<&str> = f1.iter().map(|(n, _)| n.as_str()).collect();
                 let names2: Vec<&str> = f2.iter().map(|(n, _)| n.as_str()).collect();
                 if names1 != names2 {
-                    let a_display = self.prettify_type(&a);
-                    let b_display = self.prettify_type(&b);
-                    return Err(Diagnostic::error(format!(
-                        "type mismatch: expected {}, got {}",
-                        a_display, b_display
-                    )));
+                    return Err(Diagnostic::error(self.unify_mismatch(&a, &b)));
                 }
                 for ((name, t1), (_, t2)) in f1.iter().zip(f2.iter()) {
                     self.unify_step(UnifyStep::RecordField(name.clone()), t1, t2)?;
@@ -399,7 +394,20 @@ impl Checker {
                 Ok(())
             }
 
-            _ => Err(Diagnostic::error(self.format_type_mismatch(&a, &b))),
+            _ => Err(Diagnostic::error(self.unify_mismatch(&a, &b))),
+        }
+    }
+
+    /// The mismatch between the two sides being unified. Unification reads
+    /// its left side as the expected type, except at a coercion that put
+    /// the actual type on the left (`coerce_at`).
+    fn unify_mismatch(&self, left: &Type, right: &Type) -> String {
+        match self.row_mode {
+            RowMode::Coercion {
+                actual_is_left: true,
+                ..
+            } => self.format_type_mismatch(right, left),
+            _ => self.format_type_mismatch(left, right),
         }
     }
 
