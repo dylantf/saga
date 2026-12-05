@@ -87,9 +87,6 @@ fn desugar_decl(decl: &mut Decl) {
                 desugar_expr(g);
             }
         }
-        Decl::Let { value, .. } => {
-            desugar_expr(value);
-        }
         Decl::HandlerDef {
             body,
             recovered_arms,

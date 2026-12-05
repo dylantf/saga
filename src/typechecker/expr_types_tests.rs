@@ -67,7 +67,6 @@ impl ExprCollector {
                     }
                     self.expr(body);
                 }
-                Decl::Let { value, .. } => self.expr(value),
                 Decl::HandlerDef { body, .. } => self.handler_body(body),
                 Decl::ImplDef { methods, .. } => {
                     for m in methods {
@@ -458,7 +457,7 @@ wait () = receive {
   after 10 -> -1
 }
 
-let total = area (Circle(1.5)) + area (Square(2.0))
+total () = area (Circle(1.5)) + area (Square(2.0))
 "#;
     assert_expr_types_complete(src);
 }
@@ -510,7 +509,7 @@ pick b = {
 fn expr_types_skipped_when_disabled() {
     let mut checker = Checker::new();
     checker.disable_expr_types();
-    let tokens = Lexer::new("let x = if True then 1 else 2")
+    let tokens = Lexer::new("x () = if True then 1 else 2")
         .lex()
         .expect("lex error");
     let mut program = Parser::new(tokens).parse_program().expect("parse error");

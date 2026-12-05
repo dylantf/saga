@@ -128,28 +128,12 @@ impl Parser {
                 self.parse_record_builder_def(false)
             }
             Token::Record => self.parse_record_def(false),
-            Token::Let => {
-                let start = self.tokens[self.pos].span;
-                self.advance(); // consume 'let'
-                let name = self.expect_ident()?;
-                let name_span = self.tokens[self.pos - 1].span;
-                let annotation = if matches!(self.peek(), Token::Colon) {
-                    self.advance(); // consume ':'
-                    Some(self.parse_type_expr()?)
-                } else {
-                    None
-                };
-                self.expect(Token::Eq)?;
-                let value = self.parse_expr(0)?;
-                Ok(Decl::Let {
-                    id: NodeId::fresh(),
-                    span: start.to(value.span),
-                    name,
-                    name_span,
-                    annotation,
-                    value,
-                })
-            }
+            // Values live in functions: a top-level `let` has nothing to run
+            // it, and a constant is a function of `()`.
+            Token::Let => Err(ParseError {
+                message: "`let` is only allowed inside a function body; define a function instead, e.g. `name () = ...`".to_string(),
+                span: self.tokens[self.pos].span,
+            }),
             Token::At => {
                 let start = self.tokens[self.pos].span;
                 let annotations = self.parse_annotations()?;
