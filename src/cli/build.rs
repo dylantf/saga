@@ -337,11 +337,13 @@ pub fn parse_and_typecheck_inner(
     (program, result)
 }
 
-/// Typecheck a library's exposed module and what it imports; on an error,
-/// print it where it is and exit.
+/// Typecheck a library's exposed module and what it imports; on errors,
+/// print each where it is and exit.
 pub fn check_exposed_module(checker: &mut typechecker::Checker, module_name: &str) {
-    if let Err(e) = checker.try_typecheck_import_by_name(module_name) {
-        print_module_error(&e);
+    if let Err(errors) = checker.try_typecheck_import_by_name(module_name) {
+        for e in &errors.0 {
+            print_module_error(e);
+        }
         std::process::exit(1);
     }
 }

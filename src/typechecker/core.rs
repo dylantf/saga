@@ -934,6 +934,54 @@ impl std::fmt::Display for Diagnostic {
     }
 }
 
+/// Why a module could not be loaded: every error found in it, each where it
+/// is (or the one reason it could not be read or found).
+#[derive(Clone, Debug)]
+pub struct ModuleErrors(pub Vec<Diagnostic>);
+
+impl From<Diagnostic> for ModuleErrors {
+    fn from(d: Diagnostic) -> Self {
+        ModuleErrors(vec![d])
+    }
+}
+
+impl ModuleErrors {
+    /// The errors of `module`, imported at `import_span` (see
+    /// `Diagnostic::in_imported_module`).
+    pub(crate) fn in_imported_module(
+        import_span: Span,
+        kind: &str,
+        module: &str,
+        path: Option<&std::path::Path>,
+        source: &str,
+        errors: Vec<Diagnostic>,
+    ) -> Self {
+        ModuleErrors(
+            errors
+                .into_iter()
+                .map(|e| Diagnostic::in_imported_module(import_span, kind, module, path, source, e))
+                .collect(),
+        )
+    }
+
+    /// See `Diagnostic::reached_through`.
+    pub(crate) fn reached_through(self, import_span: Span, module: &str) -> Self {
+        ModuleErrors(
+            self.0
+                .into_iter()
+                .map(|e| e.reached_through(import_span, module))
+                .collect(),
+        )
+    }
+}
+
+impl std::fmt::Display for ModuleErrors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let messages: Vec<&str> = self.0.iter().map(|d| d.message.as_str()).collect();
+        f.write_str(&messages.join("\n"))
+    }
+}
+
 #[cfg(test)]
 mod render_tests {
     use super::*;

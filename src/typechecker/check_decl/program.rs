@@ -925,7 +925,7 @@ impl Checker {
                 timed_typecheck_phase(current_module.as_deref(), &phase, || {
                     self.typecheck_import(module_path, alias.as_deref(), exposing.as_ref(), *span)
                 })
-                .map_err(|e| vec![e])?;
+                .map_err(|e| e.0)?;
             }
         }
         Ok(())
@@ -963,7 +963,7 @@ impl Checker {
                 Ok(exports) => {
                     self.register_module_canonical_exports(&exports, module_name, None, None);
                 }
-                Err(d) => self.collected_diagnostics.push(d),
+                Err(errors) => self.collected_diagnostics.extend(errors.0),
             }
         }
     }

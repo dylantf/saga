@@ -186,3 +186,38 @@ fn errors_an_imported_module_collects_fail_its_import() {
         assert!(stderr.contains(expected), "expected `{expected}` in:\n{stderr}");
     }
 }
+
+#[test]
+fn every_error_in_an_imported_module_is_shown() {
+    let root = project(
+        "imported_module_all_errors",
+        &[
+            ("project.toml", BIN_TOML),
+            ("src/Main.saga", "module Main\nimport A\n\nmain () = dbg (A.a 1)\n"),
+            (
+                "src/A.saga",
+                "module A\nimport Deep.B\n\npub fun a : Int -> Int\na n = Deep.B.c n\n",
+            ),
+            (
+                "src/Deep/B.saga",
+                "module Deep.B\n\npub fun b : Int -> Bool\nb n = n + True\n\npub fun c : Int -> Int\nc n = n + \"x\"\n",
+            ),
+        ],
+    );
+    let (ok, stderr) = saga(&root, &["check"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ok);
+    for text in [
+        "Type error at src/Deep/B.saga:4:7: ",
+        "Type error at src/Deep/B.saga:7:7: ",
+    ] {
+        assert!(stderr.contains(text), "expected `{text}` in:\n{stderr}");
+    }
+    assert_eq!(
+        stderr
+            .matches("(in module Deep.B, imported through A at src/Main.saga:2:1)")
+            .count(),
+        2,
+        "{stderr}"
+    );
+}

@@ -183,7 +183,7 @@ fn snapshot_stdlib(out: &mut BTreeMap<String, Emitted>) {
     for (module_name, _) in typechecker::BUILTIN_MODULES {
         checker
             .try_typecheck_import_by_name(module_name)
-            .unwrap_or_else(|e| panic!("stdlib module {module_name}: {}", e.message));
+            .unwrap_or_else(|e| panic!("stdlib module {module_name}: {}", e));
     }
     let result = checker.to_result();
     let ctx = planned_context(compile_std_modules(&result), &result);
@@ -279,7 +279,7 @@ fn snapshot_project(prefix: &str, root: &Path, out: &mut BTreeMap<String, Emitte
             Err(e) => {
                 out.insert(
                     format!("{prefix}/{name}"),
-                    Emitted::Rejected(format!("typecheck: {}", e.message)),
+                    Emitted::Rejected(format!("typecheck: {}", e)),
                 );
             }
         }
