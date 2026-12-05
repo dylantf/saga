@@ -23,6 +23,16 @@ pub(crate) enum UnifyStep {
     EffectArg,
 }
 
+/// How `check_signature_vars_abstract` describes a declaration in its
+/// errors: `what` declared the variables ("the signature of `f`"), `body`
+/// was checked against it ("its body"), `chooser` picks the variables
+/// ("Each caller of `f`").
+pub(crate) struct SignatureSite {
+    pub what: String,
+    pub body: String,
+    pub chooser: String,
+}
+
 /// Two effect rows that are not equal, as handed to the error messages for
 /// the effect-row rule.
 #[derive(Clone, Debug)]
@@ -1165,6 +1175,71 @@ impl Checker {
                         ),
                     };
                     return Err(Diagnostic::error_at(span, message));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A type variable written in a signature or an annotation stands for any
+    /// type: whoever uses what was declared chooses it (Haskell's rigid type
+    /// variables). So `fun f : a -> a` with `f x = 1` is an error rather than
+    /// a function of type `Int -> Int`: code checked against the signature
+    /// before the body (an impl method, another module) would otherwise use
+    /// `f` at a type its body does not support. Once the body is inferred,
+    /// each variable of `vars` must still be a variable, distinct from the
+    /// others, and (if `outside` is given: the free variables of the
+    /// surroundings of a local annotation) not tied to anything outside.
+    pub(crate) fn check_signature_vars_abstract(
+        &self,
+        vars: &[(String, u32)],
+        outside: Option<&[u32]>,
+        site: &SignatureSite,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let SignatureSite {
+            what,
+            body,
+            chooser,
+        } = site;
+        let mut roots: Vec<(u32, &str)> = Vec::new();
+        for (name, var) in vars {
+            match self.sub.apply(&Type::Var(*var)) {
+                Type::Var(root) => {
+                    if let Some((_, other)) = roots.iter().find(|(r, _)| *r == root) {
+                        return Err(Diagnostic::error_at(
+                            span,
+                            format!(
+                                "{what} declares `{other}` and `{name}` as separate types, but \
+                                 {body} only works when they are the same type. {chooser} \
+                                 chooses them separately; use one variable for both, or make \
+                                 {body} work when they differ"
+                            ),
+                        ));
+                    }
+                    if outside.is_some_and(|outside| outside.contains(&root)) {
+                        return Err(Diagnostic::error_at(
+                            span,
+                            format!(
+                                "{what} says `{name}` can be any type, but {body} ties `{name}` \
+                                 to the type of something defined outside it. Write that type \
+                                 instead of `{name}`, or make {body} work for every `{name}`"
+                            ),
+                        ));
+                    }
+                    roots.push((root, name));
+                }
+                Type::Error => {}
+                other => {
+                    let shown = self.prettify_type(&other);
+                    return Err(Diagnostic::error_at(
+                        span,
+                        format!(
+                            "{what} says `{name}` can be any type, but {body} only works when \
+                             `{name}` is `{shown}`. {chooser} chooses `{name}`; write `{shown}` \
+                             instead of `{name}`, or make {body} work for every `{name}`"
+                        ),
+                    ));
                 }
             }
         }

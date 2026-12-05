@@ -2723,7 +2723,7 @@ effect Fail {
   fun fail : (msg: String) -> a
 }
 
-fun try_it : (computation: Unit -> a needs {Fail}) -> String
+fun try_it : (computation: Unit -> String needs {Fail}) -> String
 try_it computation = computation () with {
   fail msg = "err: " <> msg
 }

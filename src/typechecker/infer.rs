@@ -651,8 +651,7 @@ impl Checker {
                 ..
             } => {
                 let inferred = self.infer_expr(inner)?;
-                let ann_ty = self.convert_user_type_expr(type_expr, &mut vec![]);
-                self.coerce_at(&inferred, &ann_ty, span, Some(inner))?;
+                let ann_ty = self.coerce_to_annotation(&inferred, type_expr, span, inner)?;
                 self.record_type(node_id, &ann_ty);
                 Ok(ann_ty)
             }
@@ -1782,6 +1781,41 @@ impl Checker {
         }
     }
 
+    /// Check `ty`, inferred for `value`, against a written annotation
+    /// (`let x : T = value`, `(value : T)`), and return the annotation's
+    /// type. A type variable the annotation introduces stands for any type,
+    /// as in a signature (`check_signature_vars_abstract`); one already in
+    /// scope from the enclosing signature is that signature's variable.
+    fn coerce_to_annotation(
+        &mut self,
+        ty: &Type,
+        annotation: &crate::ast::TypeExpr,
+        span: crate::token::Span,
+        value: &Expr,
+    ) -> Result<Type, Diagnostic> {
+        let mut written = Vec::new();
+        let ann_ty = self.convert_user_type_expr(annotation, &mut written);
+        self.coerce_at(ty, &ann_ty, span, Some(value))?;
+        let introduced: Vec<(String, u32)> = written
+            .into_iter()
+            .filter(|(name, id)| self.outer_named_type_vars.get(name) != Some(id))
+            .collect();
+        if !introduced.is_empty() {
+            let outside = self.env.free_vars(&self.sub);
+            self.check_signature_vars_abstract(
+                &introduced,
+                Some(&outside),
+                &super::unify::SignatureSite {
+                    what: "this annotation".to_string(),
+                    body: "the annotated value".to_string(),
+                    chooser: "Each use of the value".to_string(),
+                },
+                span,
+            )?;
+        }
+        Ok(ann_ty)
+    }
+
     fn infer_block_stmts(
         &mut self,
         stmts: &[Annotated<Stmt>],
@@ -1806,8 +1840,8 @@ impl Checker {
                     let ty = match inferred {
                         Ok(ty) => {
                             if let Some(ann) = annotation {
-                                let ann_ty = self.convert_user_type_expr(ann, &mut vec![]);
-                                if let Err(e) = self.coerce_at(&ty, &ann_ty, *span, Some(value)) {
+                                if let Err(e) = self.coerce_to_annotation(&ty, ann, *span, value)
+                                {
                                     errors.push(e);
                                     Type::Error
                                 } else {

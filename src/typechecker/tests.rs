@@ -1753,7 +1753,7 @@ impl Describe for String {
 type Result a b
   = Ok(a)
   | Err(b)
-fun unwrap : (r: Result a b) -> a where {b: Describe}
+fun unwrap : (r: Result String b) -> String where {b: Describe}
 unwrap r = case r {
   Ok(a) -> a
   Err(b) -> describe b
@@ -7009,10 +7009,10 @@ fn multi_param_trait_where_clause_typechecks() {
     // A function with a multi-param trait constraint in its where clause
     check(
         "trait ConvertTo a b {\n\
-         fun rate : Unit -> Float\n\
+         fun conv : a -> b\n\
          }\n\
          fun convert : a -> b where {a: ConvertTo b}\n\
-         convert x = x",
+         convert x = conv x",
     )
     .unwrap();
 }
@@ -7027,7 +7027,7 @@ fn multi_param_trait_where_clause_constraint_propagates() {
          impl ConvertTo Int for Float {\n\
          rate () = 1.0\n\
          }\n\
-         fun convert : a -> Float where {a: ConvertTo Int}\n\
+         fun convert : a -> a where {a: ConvertTo Int}\n\
          convert x = x",
     )
     .unwrap();
@@ -7055,10 +7055,10 @@ fn multi_param_trait_display_with_constraints() {
     // Verify constraint display includes type args
     let checker = check(
         "trait ConvertTo a b {\n\
-         fun rate : Unit -> Float\n\
+         fun conv : a -> b\n\
          }\n\
          fun convert : a -> b where {a: ConvertTo b}\n\
-         convert x = x",
+         convert x = conv x",
     )
     .unwrap();
     let scheme = checker.env.get("convert").unwrap();
@@ -9256,4 +9256,145 @@ run_state_fail init f = {{
     if let Err(e) = check(&src) {
         panic!("{}", e.message);
     }
+}
+
+// ---------------------------------------------------------------------------
+// A type variable in a signature or annotation stands for any type, chosen by
+// whoever uses the declaration (Haskell's rigid type variables). A body that
+// only works at one type is an error, not a narrower function: code checked
+// against the signature before the body (an impl method) would otherwise use
+// it at a type the body does not support, and crash at runtime.
+// ---------------------------------------------------------------------------
+
+fn rigid_error(src: &str) -> String {
+    match check(src) {
+        Err(e) => e.message,
+        Ok(_) => panic!("expected a type error"),
+    }
+}
+
+#[test]
+fn signature_variable_cannot_be_pinned_by_the_body() {
+    let message = rigid_error("fun f : a -> a\nf x = 1");
+    assert!(
+        message.contains("the signature of `f` says `a` can be any type")
+            && message.contains("only works when `a` is `Int`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn signature_variable_used_earlier_by_an_impl_cannot_be_pinned() {
+    let message = rigid_error(
+        "trait Name a {
+  fun name : a -> String
+}
+type T = T
+impl Name for T {
+  name _ = (f \"s\") <> \"!\"
+}
+fun f : a -> a
+f x = 1",
+    );
+    assert!(message.contains("the signature of `f` says `a`"), "{message}");
+}
+
+#[test]
+fn signature_variables_cannot_be_merged_by_the_body() {
+    let message = rigid_error("fun pair : a -> b -> a\npair x y = y");
+    assert!(
+        message.contains("declares `a` and `b` as separate types"),
+        "{message}"
+    );
+}
+
+#[test]
+fn trait_method_variable_cannot_be_pinned_by_an_impl() {
+    let message = rigid_error(
+        "trait Wrap a {
+  fun wrap : a -> b -> b
+}
+type T = T
+impl Wrap for T {
+  wrap _ y = 1
+}",
+    );
+    assert!(
+        message.contains("the signature of trait method `wrap` says `b` can be any type")
+            && message.contains("only works when `b` is `Int`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn impl_header_variable_cannot_be_pinned_by_a_method() {
+    let message = rigid_error(
+        "type Box a = Box(a)
+trait Desc a {
+  fun desc : a -> String
+}
+impl Desc for Box a {
+  desc (Box x) = show (x + 1)
+}",
+    );
+    assert!(
+        message.contains("the impl of `Desc` for `Box` says `a` can be any type")
+            && message.contains("only works when `a` is `Int`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn local_annotation_variable_cannot_be_pinned() {
+    let message = rigid_error(
+        "main () = {
+  let f : a -> a = fun x -> 1
+  f 2
+}",
+    );
+    assert!(
+        message.contains("this annotation says `a` can be any type"),
+        "{message}"
+    );
+}
+
+#[test]
+fn local_annotation_variable_cannot_be_tied_to_the_surroundings() {
+    let message = rigid_error(
+        "go y = {
+  let f : a -> a = fun x -> y
+  f 1
+}",
+    );
+    assert!(
+        message.contains("ties `a` to the type of something defined outside it"),
+        "{message}"
+    );
+}
+
+#[test]
+fn bodies_that_work_for_every_signature_type_are_accepted() {
+    check(
+        "fun id : a -> a
+id x = x
+
+fun twice : a -> List a
+twice x = {
+  let ys : List a = [x, x]
+  (ys : List a)
+}
+
+fun shown : a -> String where {a: Show}
+shown x = show x
+
+fun first : a -> b -> a
+first x _ = x
+
+main () = {
+  let ok : a -> a = fun x -> x
+  let none : List a = []
+  shown (first (id 1) \"s\") <> show (ok 2) <> show (List.length (twice none))
+}",
+    )
+    .unwrap();
 }

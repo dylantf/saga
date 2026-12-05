@@ -129,6 +129,8 @@ pub struct TraitMethodInfo {
     /// not in a flat per-name table.
     pub scheme: Scheme,
     pub effect_sig: TraitMethodEffectSig,
+    /// The type variables written in the method's signature, by name.
+    pub type_var_names: Vec<(String, u32)>,
 }
 
 #[derive(Debug, Clone)]

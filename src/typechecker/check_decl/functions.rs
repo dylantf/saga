@@ -552,6 +552,33 @@ impl Checker {
                 &format!("`{}`", name),
                 err_span,
             )?;
+            // Every type variable the signature names is the caller's
+            // choice. Row variables were checked above; only the names that
+            // occur in this annotation count (a function without type
+            // variables records no names).
+            if let Some(ann_ty) = annotation {
+                let mut written = Vec::new();
+                crate::typechecker::unify::collect_free_vars(ann_ty, &mut written);
+                if let Some(row) = declared_effect_row {
+                    let as_fun =
+                        Type::Fun(Box::new(Type::unit()), Box::new(Type::unit()), row.clone());
+                    crate::typechecker::unify::collect_free_vars(&as_fun, &mut written);
+                }
+                let vars: Vec<(String, u32)> = names
+                    .into_iter()
+                    .filter(|(_, id)| written.contains(id) && !own_rigid_rows.contains_key(id))
+                    .collect();
+                self.check_signature_vars_abstract(
+                    &vars,
+                    None,
+                    &crate::typechecker::unify::SignatureSite {
+                        what: format!("the signature of `{name}`"),
+                        body: "its body".to_string(),
+                        chooser: format!("Each caller of `{name}`"),
+                    },
+                    err_span,
+                )?;
+            }
         }
 
         self.trait_forward_row_vars = saved_trait_forward;
