@@ -295,9 +295,12 @@ impl Checker {
                 &mut cache,
             )
         });
-        timed_import_phase(&module_name, "expand_derives", || {
+        let derive_errors = timed_import_phase(&module_name, "expand_derives", || {
             crate::derive::expand_derives(&mut program, &imported)
         });
+        if let Some(e) = derive_errors.into_iter().next() {
+            return Err(in_module("type", e));
+        }
         timed_import_phase(&module_name, "desugar", || {
             crate::desugar::desugar_program(&mut program)
         });
@@ -359,6 +362,12 @@ impl Checker {
         mod_checker
             .check_program_inner(&mut program)
             .map_err(|mut errs| in_module("type", errs.swap_remove(0)))?;
+        if let Some(e) = mod_checker.first_collected_error() {
+            return Err(in_module("type", e));
+        }
+        if !is_builtin {
+            mod_checker.finish_warnings();
+        }
 
         // Update the stored program with the resolved AST (resolve_names ran during check)
         self.modules
@@ -545,7 +554,12 @@ impl Checker {
                     &mut cache,
                 )
             };
-            crate::derive::expand_derives(&mut program, &imported);
+            if let Some(e) = crate::derive::expand_derives(&mut program, &imported)
+                .into_iter()
+                .next()
+            {
+                return Err(in_module("type", e));
+            }
             crate::desugar::desugar_program(&mut program);
             self.modules
                 .programs
@@ -574,7 +588,13 @@ impl Checker {
             mod_checker.modules.active_scc_headers = Some(headers.clone());
             mod_checker.modules.loading = self.modules.loading.clone();
             mod_checker.current_module = Some(module_name.clone());
-            if let Err(mut errors) = mod_checker.check_program_inner(&mut program) {
+            let checked = mod_checker
+                .check_program_inner(&mut program)
+                .and_then(|()| match mod_checker.first_collected_error() {
+                    Some(e) => Err(vec![e]),
+                    None => Ok(()),
+                });
+            if let Err(mut errors) = checked {
                 for module in modules {
                     self.modules.loading.remove(module);
                 }
@@ -610,6 +630,7 @@ impl Checker {
                     .entry(k.clone())
                     .or_insert(v.clone());
             }
+            mod_checker.finish_warnings();
             checked_modules.push((module_name.clone(), program, mod_checker));
         }
 

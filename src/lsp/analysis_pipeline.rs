@@ -133,8 +133,28 @@ fn typechecker_diagnostic_at(
         range: span_to_range(&span, line_index, source),
         severity: Some(severity),
         message: diagnostic.message.clone(),
+        related_information: diagnostic
+            .origin
+            .as_deref()
+            .and_then(imported_error_location)
+            .map(|location| vec![location]),
         ..Default::default()
     }
+}
+
+/// Where an error in an imported module is, in that module's file, so the
+/// editor can link from the import to it.
+fn imported_error_location(
+    origin: &typechecker::DiagnosticOrigin,
+) -> Option<DiagnosticRelatedInformation> {
+    let uri = Url::from_file_path(origin.path.as_ref()?).ok()?;
+    let span = origin.span?;
+    let source: &str = &origin.source;
+    let range = span_to_range(&span, &LineIndex::new(source), source);
+    Some(DiagnosticRelatedInformation {
+        location: Location { uri, range },
+        message: format!("{} error in module {}: {}", origin.kind, origin.module, origin.message),
+    })
 }
 
 fn find_project_root(start: &Path) -> Option<PathBuf> {

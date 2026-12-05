@@ -405,6 +405,19 @@ impl Checker {
                 self.collected_diagnostics.push(e);
             }
         }
+        self.finish_warnings();
+        let module = self.current_module.clone();
+        let result = timed_typecheck_phase(module.as_deref(), "to_result", || build_result(self));
+        if let Some(start) = total_start {
+            trace_typecheck_phase(module.as_deref(), "check_program_total", start.elapsed());
+        }
+        result
+    }
+
+    /// The warnings that need the whole module checked first: unused
+    /// functions and variables, and the deferred ones that wait for final
+    /// types. Run once per module, after `check_program_inner`.
+    pub(crate) fn finish_warnings(&mut self) {
         let module = self.current_module.clone();
         timed_typecheck_phase(module.as_deref(), "check_unused_functions", || {
             self.check_unused_functions()
@@ -413,11 +426,6 @@ impl Checker {
             self.check_unused_variables()
         });
         timed_typecheck_phase(module.as_deref(), "zonk_warnings", || self.zonk_warnings());
-        let result = timed_typecheck_phase(module.as_deref(), "to_result", || build_result(self));
-        if let Some(start) = total_start {
-            trace_typecheck_phase(module.as_deref(), "check_program_total", start.elapsed());
-        }
-        result
     }
 
     /// Internal implementation of check_program.

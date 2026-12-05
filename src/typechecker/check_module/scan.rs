@@ -101,9 +101,20 @@ fn scan_dir(
 fn extract_module_name(path: &Path) -> Result<Option<String>, String> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    let tokens = crate::lexer::Lexer::new(&source)
-        .lex()
-        .map_err(|e| format!("lex error: {}", e.message))?;
+    // The module declaration comes first. A lex error further down must not
+    // hide the module: lex what comes before it to find the name, and the
+    // error is reported, at its line, when the module is loaded.
+    let (tokens, lex_error) = match crate::lexer::Lexer::new(&source).lex() {
+        Ok(tokens) => (tokens, None),
+        Err(e) => {
+            let message = format!("lex error: {}", e.message);
+            let before = source
+                .get(..e.pos)
+                .and_then(|before| crate::lexer::Lexer::new(before).lex().ok())
+                .ok_or_else(|| message.clone())?;
+            (before, Some(message))
+        }
+    };
 
     // Scan tokens for: Module UpperIdent (.UpperIdent)*
     use crate::token::Token;
@@ -137,7 +148,10 @@ fn extract_module_name(path: &Path) -> Result<Option<String>, String> {
         }
         i += 1;
     }
-    Ok(None)
+    match lex_error {
+        Some(message) => Err(message),
+        None => Ok(None),
+    }
 }
 
 /// Returns the embedded source for a builtin stdlib module, if it exists.
@@ -188,4 +202,43 @@ pub fn builtin_module_source(module_path: &[String]) -> Option<&'static str> {
         .iter()
         .find(|(mod_name, _)| *mod_name == name)
         .map(|(_, src)| *src)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_module_name;
+
+    fn name_of(source: &str) -> Result<Option<String>, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "saga_scan_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("M.saga");
+        std::fs::write(&path, source).unwrap();
+        let name = extract_module_name(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        name
+    }
+
+    #[test]
+    fn a_lex_error_after_the_module_declaration_keeps_the_module() {
+        assert_eq!(
+            name_of("module A.B\n\nf x = \"unterminated\n"),
+            Ok(Some("A.B".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_lex_error_before_any_module_declaration_is_reported() {
+        assert_eq!(
+            name_of("x = \"unterminated\nmodule A\n"),
+            Err("lex error: unterminated string".to_string())
+        );
+        assert_eq!(name_of("f x = x\n"), Ok(None));
+    }
 }

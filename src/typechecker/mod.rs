@@ -218,6 +218,14 @@ impl Checker {
         self.modules.registered_canonical.remove(module_name);
     }
 
+    /// The first error checking collected without stopping, if any.
+    pub(crate) fn first_collected_error(&self) -> Option<Diagnostic> {
+        self.collected_diagnostics
+            .iter()
+            .find(|d| matches!(d.severity, Severity::Error))
+            .cloned()
+    }
+
     /// Drain errors from collected_diagnostics, leaving warnings in place.
     pub(crate) fn drain_errors(&mut self) -> Vec<Diagnostic> {
         let (errors, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.collected_diagnostics)

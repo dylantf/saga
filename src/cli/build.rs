@@ -15,7 +15,9 @@ use super::cache::{
     write_build_manifest,
 };
 use super::color;
-use super::diagnostics::{byte_offset_to_line_col, print_tc_diagnostic};
+use super::diagnostics::{
+    byte_offset_to_line_col, print_module_error, print_project_module_warnings, print_tc_diagnostic,
+};
 
 const BUILD_HASH: &str = env!("SAGA_BUILD_HASH");
 
@@ -333,6 +335,15 @@ pub fn parse_and_typecheck_inner(
         std::process::exit(1);
     }
     (program, result)
+}
+
+/// Typecheck a library's exposed module and what it imports; on an error,
+/// print it where it is and exit.
+pub fn check_exposed_module(checker: &mut typechecker::Checker, module_name: &str) {
+    if let Err(e) = checker.try_typecheck_import_by_name(module_name) {
+        print_module_error(&e);
+        std::process::exit(1);
+    }
 }
 
 pub fn make_checker(project_root: Option<PathBuf>) -> typechecker::Checker {
@@ -1267,7 +1278,7 @@ pub fn build_project_ext(
             for exposed in &lib.expose {
                 if module_map.contains_key(exposed) {
                     timed_build_phase(exposed, "typecheck_exposed_module", || {
-                        checker.typecheck_import_by_name(exposed);
+                        check_exposed_module(&mut checker, exposed);
                     });
                 } else {
                     eprintln!("Error: exposed module '{}' not found in project", exposed);
@@ -1279,6 +1290,7 @@ pub fn build_project_ext(
     };
 
     let result = timed_build_phase("project", "to_result", || checker.to_result());
+    print_project_module_warnings(&result, &project_root);
 
     let build_dir = project_root.join("_build").join(profile);
     let previous_manifest = BuildManifest::read(&build_dir);
@@ -1378,9 +1390,6 @@ pub fn build_project_ext(
             .or(fallback_result.as_ref())
             .expect("module result should be cached or recomputed");
         let module_file = &source_files[module_name];
-        for w in mod_result.warnings() {
-            print_tc_diagnostic(&module_file.source, &module_file.path, w);
-        }
         if mod_result.has_errors() {
             for e in mod_result.errors() {
                 print_tc_diagnostic(&module_file.source, &module_file.path, e);
