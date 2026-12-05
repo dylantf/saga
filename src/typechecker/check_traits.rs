@@ -270,6 +270,7 @@ impl Checker {
                 trait_param_id,
                 scheme,
                 effect_sig,
+                type_var_names: params_list.clone(),
             });
         }
 
@@ -911,6 +912,48 @@ impl Checker {
                     &outward,
                     None,
                     &format!("trait method `{}`", method_name),
+                    body.span,
+                )?;
+            }
+            // The method's own type variables (`b` in `fun wrap : a -> b ->
+            // b`) are chosen by each caller of the method, and the impl
+            // header's (`a` in `impl Show for Box a`) by each use of the
+            // impl. Those standing for the trait's parameters were replaced
+            // by this impl's types; row variables were checked above.
+            {
+                let method_vars: Vec<(String, u32)> = trait_method
+                    .type_var_names
+                    .iter()
+                    .filter_map(|(var_name, declared)| {
+                        let Some(Type::Var(fresh)) = fresh_mapping.get(declared) else {
+                            return None;
+                        };
+                        (!impl_trait_param_mapping.contains_key(fresh)
+                            && !method_rigid_rows.contains_key(fresh))
+                        .then(|| (var_name.clone(), *fresh))
+                    })
+                    .collect();
+                self.check_signature_vars_abstract(
+                    &method_vars,
+                    None,
+                    &super::unify::SignatureSite {
+                        what: format!("the signature of trait method `{method_name}`"),
+                        body: "this implementation".to_string(),
+                        chooser: format!("Each caller of `{method_name}`"),
+                    },
+                    body.span,
+                )?;
+                self.check_signature_vars_abstract(
+                    &impl_type_vars,
+                    None,
+                    &super::unify::SignatureSite {
+                        what: format!(
+                            "the impl of `{}` for `{target_type}`",
+                            trait_name.rsplit('.').next().unwrap_or(trait_name)
+                        ),
+                        body: format!("its method `{method_name}`"),
+                        chooser: "Each use of the impl".to_string(),
+                    },
                     body.span,
                 )?;
             }

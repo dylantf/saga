@@ -215,12 +215,42 @@ For each function, it roughly does the following:
 6. Merge and normalize the effects used by all clauses
 7. Run multi-clause exhaustiveness and redundancy checking when needed
 8. Compare inferred effects against the declared `needs` row
-9. Detect ambiguous field access that remained unresolved
-10. Build the final function type
-11. Generalize it into a scheme
-12. Partition trait constraints into scheme constraints vs deferred concrete constraints
+9. Check that the signature's type variables are still abstract (see below)
+10. Detect ambiguous field access that remained unresolved
+11. Build the final function type
+12. Generalize it into a scheme
+13. Partition trait constraints into scheme constraints vs deferred concrete constraints
 
 This is the heart of top-level function checking.
+
+### Signature type variables are rigid
+
+A type variable written in a signature stands for any type, chosen by whoever
+uses the declaration, as in Haskell. `fun f : a -> a` with `f x = 1` is an
+error, not a function of type `Int -> Int`: impl method bodies (and other
+modules) are checked against the declared signature, possibly before the body,
+so a narrower body would be used at types it does not support.
+
+There is no rigid type variable in `Type`. The annotation's variables are
+ordinary unification variables, and `check_signature_vars_abstract` runs once
+the body has been inferred: each variable the annotation names must still be a
+variable (not pinned to a type) and distinct from the others (not merged). It
+runs for:
+
+- top-level function signatures (`check_fun_clauses`), over the names in
+  `fun_type_param_vars`. Row variables (`..e`) and effect arguments have their
+  own checks (`check_rigid_row_vars_abstract`,
+  `check_effect_arg_vars_abstract`); an effect argument left out
+  (`needs {Fail}`) is a hole the body fills in.
+- impl method bodies: the method's own variables (`b` in
+  `fun wrap : a -> b -> b`, named via `TraitMethodInfo::type_var_names`) and
+  the impl header's (`a` in `impl Show for Box a`). Variables standing for the
+  trait's parameters are replaced by the impl's types first.
+- local annotations, `let x : T = e` and `(e : T)` (`coerce_to_annotation`).
+  Only variables the annotation introduces count; a name already in scope from
+  the enclosing signature (`outer_named_type_vars`) is that signature's
+  variable. A local variable must also not be tied to the surroundings (the
+  environment's free variables), since nothing generalises it on the way out.
 
 ## Expression Inference Is Mostly One Recursive Pass
 
