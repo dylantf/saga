@@ -194,7 +194,7 @@ fn dict_method_effectful_call_threads_evidence() {
     // Trait method calls elaborate to `App(DictMethodAccess, ...)`. When the
     // selected impl declares `needs`, the call must thread evidence/return_k
     // like any other effectful call. Regression test for the bug repro at
-    // `examples/bugs/dict-method-effectful-call/`. Exercises both the abort
+    // `tests/regressions/dict-method-effectful-call/`. Exercises both the abort
     // path (Box -1 → fail!) and the success path (Box 5 → 10).
     let src = r#"module Main
 

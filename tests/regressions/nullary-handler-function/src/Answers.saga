@@ -1,0 +1,10 @@
+module Answers
+
+pub effect Ask {
+  fun ask : Unit -> Int
+}
+
+pub fun forty_two : Handler Ask
+forty_two = handler for Ask {
+  ask () = resume 42
+}

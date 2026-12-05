@@ -61,8 +61,6 @@ examples/58-streams.saga f9f9685e7ebca958
 examples/60-type-aliases.saga b00aa4deddf682c3
 examples/61-effect-polymorphic-traits.saga fe11fb7d67f8b69e
 examples/62-record-builders.saga 8353cf9f5d11f4ed
-examples/bugs/nullary-handler-fn.saga panic
-examples/bugs/wrapped-effect-fn-constructor.saga 3cf1d0328e81238f
 examples/optimization/selective-uniform/01-pure-direct.saga 63f2595eabae8b3d
 examples/optimization/selective-uniform/02-recursive-if.saga cdbc40f41d0b01c5
 examples/optimization/selective-uniform/03-pure-val.saga rejected
@@ -172,3 +170,12 @@ stdlib/Std.Test 5cb3f87a77a9381e
 stdlib/Std.Time 71f0d5c5195d61c1
 stdlib/Std.Tuple ac444803cbf4d432
 stdlib/Std.Vec b8efdbcbf19c400b
+tests/regressions/standalone/badarity-repro1.saga fcd3e3266c8094f8
+tests/regressions/standalone/badarity-repro2.saga 22a9a98f5a66eb81
+tests/regressions/standalone/badarity-repro3.saga 1ef6dd53164b0679
+tests/regressions/standalone/badarity-repro4.saga 38a62c4c6d94d451
+tests/regressions/standalone/badarity-repro5.saga bef00eb86fdc7841
+tests/regressions/standalone/badarity-repro6.saga abbf55a2917e2cea
+tests/regressions/standalone/badarity-repro7.saga 7b4b2227ccfd9bdf
+tests/regressions/standalone/handler-collapsing.saga 8e9658d8f8898e02
+tests/regressions/standalone/wrapped-effect-fn-constructor.saga fc37dfc56a9a5dde

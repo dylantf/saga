@@ -1,0 +1,23 @@
+#@ A function with no parameters that returns a handler is not a handler:
+#@ `with` does not call anything, so `with seven` is a type error. Its result
+#@ bound with `let` is a handler value. Both lets used to panic in the lowerer
+#@ ("unknown handler item").
+module Main
+
+import Std.IO (console, println)
+import Answers (Ask, forty_two)
+
+fun seven : Handler Ask
+seven = handler for Ask {
+  ask () = resume 7
+}
+
+fun plus_one : Unit -> Int needs {Ask}
+plus_one () = ask! () + 1
+
+main () = {
+  let local = seven
+  let imported = forty_two
+  println (show (plus_one () with local))
+  println (show (plus_one () with imported))
+} with console

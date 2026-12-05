@@ -414,6 +414,11 @@ impl Checker {
                     .collect()
             })
             .unwrap_or_default();
+        if let ast::Handler::Named(named) = handler
+            && named_handler_info.is_none()
+        {
+            self.check_named_handler_is_not_a_function(named)?;
+        }
         let explicitly_handled: Vec<EffectEntry> = match handler {
             ast::Handler::Named(named) => {
                 if let Some(info) = &named_handler_info {
@@ -1003,6 +1008,44 @@ impl Checker {
         ));
     }
 
+    /// `with` installs a handler that already exists: a handler declaration,
+    /// or a variable holding a handler value (a `let`, a parameter). It does
+    /// not call anything, so a function that returns a handler, even one with
+    /// no parameters (`fun collect_log : Handler Log`), is not a handler
+    /// item: its result has to be bound first (`let h = collect_log`).
+    /// `named` is not a handler declaration; a top-level name that is not a
+    /// `let` is a function.
+    fn check_named_handler_is_not_a_function(
+        &self,
+        named: &ast::NamedHandlerRef,
+    ) -> Result<(), Diagnostic> {
+        let Some(super::ResolvedValue::Global { lookup_name }) =
+            self.resolution.handler_ref(named.id)
+        else {
+            return Ok(());
+        };
+        if self.top_level_lets.contains(lookup_name) {
+            return Ok(());
+        }
+        let Some(scheme) = self.env.get(lookup_name) else {
+            return Ok(());
+        };
+        let name = &named.name;
+        let call = if matches!(scheme.ty, Type::Fun(..)) {
+            format!("{name} ...")
+        } else {
+            name.clone()
+        };
+        Err(Diagnostic::error_at(
+            named.span,
+            format!(
+                "`{name}` is a function, not a handler: `with` installs a handler that already \
+                 exists and does not call anything. Call it first and bind the result \
+                 (`let h = {call}`), then use `with h`"
+            ),
+        ))
+    }
+
     /// A handler used as a value, anywhere but as a `let`'s right-hand
     /// side or a function's body (or a branch of an `if` that is one), where
     /// its declaration stays known to the `with` that installs it
@@ -1033,7 +1076,7 @@ impl Checker {
             "it decides the type of the `with` that installs it (with a `return` clause, \
              or with what its arms return)"
                 .to_string()
-        } else if declared && !info.needs_effects.effects.is_empty() {
+        } else if declared && !info.built && !info.needs_effects.effects.is_empty() {
             let mut names: Vec<String> = info
                 .needs_effects
                 .effects
@@ -1041,10 +1084,17 @@ impl Checker {
                 .map(|e| self.prettify_effect_entry(e))
                 .collect();
             names.sort();
-            format!(
-                "it needs {{{}}}, which only a `with` that names it provides",
-                names.join(", ")
-            )
+            let names = names.join(", ");
+            return Err(Diagnostic::error_at(
+                span,
+                format!(
+                    "{what} cannot be used as a `Handler` value here: it needs {{{names}}}, \
+                     which only a `with` that names it provides. A `with` given a handler only \
+                     by its type cannot account for that. Install it with `with` directly, or \
+                     build it as a handler expression (`handler for ... needs {{{names}}} \
+                     {{ ... }}`), which takes those effects where it is built"
+                ),
+            ));
         } else {
             return Ok(());
         };
@@ -1053,7 +1103,7 @@ impl Checker {
             format!(
                 "{what} cannot be used as a `Handler` value here: {reason}. A `with` given a \
                  handler only by its type cannot account for that. Install it with `with` \
-                 directly, or bind it with `let` first"
+                 directly"
             ),
         ))
     }

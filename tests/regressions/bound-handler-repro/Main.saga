@@ -1,3 +1,5 @@
+import Std.IO (console, println)
+
 effect Log {
   fun log : String -> Unit
 }
@@ -32,7 +34,17 @@ run (App maybe_log_handler) = {
   }
 }
 
-main () =
+# The stored handler is the one installed: "hello" is printed once, by
+# `printing`, and not by the app without one.
+main () = {
+  let printing = handler for Log needs {Std.IO.Stdio} {
+    log msg = {
+      println msg
+      resume ()
+    }
+  }
   create_app
-  |> use_log ignore_log
+  |> use_log printing
   |> run
+  run create_app
+} with console

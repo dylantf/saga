@@ -97,6 +97,10 @@ pub struct HandlerInfo {
     pub where_constraints: HandlerWhereConstraints,
     /// Which module this handler is defined in (None = main file).
     pub source_module: Option<String>,
+    /// A handler expression (`handler for E { ... }`): its `needs` were
+    /// provided where it was built, not by the `with` that installs it, so
+    /// it may be passed around as a value (`Checker::check_handler_value`).
+    pub built: bool,
 }
 
 /// A row variable fixed by a declared signature. See `Checker::rigid_row_vars`.
@@ -238,6 +242,10 @@ pub struct Checker {
     /// Functions whose bodies produce handlers, so applications like
     /// `make_state 0` can preserve handler metadata such as return clauses.
     pub(crate) handler_funs: HashMap<std::string::String, HandlerInfo>,
+    /// The module's top-level `let` names: values, unlike the module's other
+    /// top-level names, which are functions. (`let`s are never exported, so
+    /// an imported name is a function too.)
+    pub(crate) top_level_lets: std::collections::HashSet<std::string::String>,
     /// Handler info for `let h = <expr>` bindings whose RHS produces a handler.
     /// Keyed by the let pattern's NodeId so the lowerer can look up handler
     /// metadata (return clauses, effects) even after the per-function-clause

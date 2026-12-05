@@ -1,13 +1,9 @@
-# Disabled (renamed off the .saga extension so saga run/test doesn't pick it up).
-# Fixed: see tests/module_codegen_integration.rs
-# `cross_module_nested_effectful_calls_in_ctor_arg_abort_correctly` for the
-# regression test that covers this shape.
-#
-# To reproduce historically (before the fix), rename to .saga and:
-#   saga run examples/bugs/wrapped-effect-fn-constructor.saga
+# An effectful argument to a constructor that aborts. See also
+# `cross_module_nested_effectful_calls_in_ctor_arg_abort_correctly` in
+# tests/module_codegen_integration.rs.
 #
 # Expected: prints `got Err`.
-# Pre-fix actual: printed `got Ok` (the abort value got wrapped in
+# Before the fix: printed `got Ok` (the abort value got wrapped in
 # `Just` and then in `Ok` by the to_result return clause, producing
 # `Ok (Just (Err Boom))` instead of `Err Boom`).
 #

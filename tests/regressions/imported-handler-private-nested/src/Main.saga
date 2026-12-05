@@ -1,7 +1,8 @@
 module Main
 
+import Std.IO (console, println)
 import Repro.Query (Work, outer)
-import Repro.Runtime (Base, Runner, RunError)
+import Repro.Runtime (Base, Runner, RunError, RunFailed, Aborted)
 
 # Repro: an imported public handler contains an operation arm that installs a
 # private named handler from its defining module.
@@ -23,4 +24,19 @@ import Repro.Runtime (Base, Runner, RunError)
 fun reproduce : Int -> Result Int (RunError String) needs {Base, Runner}
 reproduce input = Repro.Query.Work.scoped! input (fun () -> Err "stop") with outer
 
-main () = ()
+# `outer`'s scoped arm runs the callback under `inner`, through Runner.
+main () = {
+  let result = {
+    reproduce 1 with {
+      run body = resume (case body () {
+        Ok v -> Ok v
+        Err e -> Err (Aborted e)
+      })
+    }
+  } with { base_value n = resume n }
+  case result {
+    Ok n -> println $"Ok {show n}"
+    Err RunFailed -> println "RunFailed"
+    Err (Aborted e) -> println $"Aborted {e}"
+  }
+} with console

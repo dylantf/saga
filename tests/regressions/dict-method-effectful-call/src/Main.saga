@@ -19,7 +19,7 @@ import Std.IO (console)
 import Std.Fail (Fail)
 
 pub trait Decoder a {
-  fun decode : a -> Int
+  fun decode : a -> Int needs {..e}
 }
 
 pub type Box = Box Int

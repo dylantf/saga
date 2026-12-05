@@ -1,0 +1,2 @@
+neg: Err "neg"
+ok: Ok 10

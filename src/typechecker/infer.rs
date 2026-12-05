@@ -671,6 +671,15 @@ impl Checker {
                     span,
                 };
                 self.register_handler(&synthetic_decl)?;
+                let qualified = self
+                    .current_module
+                    .as_ref()
+                    .map(|module| format!("{module}.{synthetic_name}"));
+                for key in std::iter::once(&synthetic_name).chain(qualified.as_ref()) {
+                    if let Some(info) = self.handlers.get_mut(key) {
+                        info.built = true;
+                    }
+                }
                 // The handler's `needs {X}` declares effects its arm bodies
                 // perform at runtime. Those handlers must be captured at the
                 // construction site; i.e. the surrounding scope must have
@@ -1708,6 +1717,7 @@ impl Checker {
                 arm_spans: std::collections::HashMap::new(),
                 where_constraints: std::collections::HashMap::new(),
                 source_module: self.current_module.clone(),
+                built: false,
             })
         } else {
             None
