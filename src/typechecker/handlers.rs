@@ -1033,7 +1033,7 @@ impl Checker {
             "it decides the type of the `with` that installs it (with a `return` clause, \
              or with what its arms return)"
                 .to_string()
-        } else if declared && !info.needs_effects.effects.is_empty() {
+        } else if declared && !info.built && !info.needs_effects.effects.is_empty() {
             let mut names: Vec<String> = info
                 .needs_effects
                 .effects
@@ -1041,10 +1041,17 @@ impl Checker {
                 .map(|e| self.prettify_effect_entry(e))
                 .collect();
             names.sort();
-            format!(
-                "it needs {{{}}}, which only a `with` that names it provides",
-                names.join(", ")
-            )
+            let names = names.join(", ");
+            return Err(Diagnostic::error_at(
+                span,
+                format!(
+                    "{what} cannot be used as a `Handler` value here: it needs {{{names}}}, \
+                     which only a `with` that names it provides. A `with` given a handler only \
+                     by its type cannot account for that. Install it with `with` directly, or \
+                     build it as a handler expression (`handler for ... needs {{{names}}} \
+                     {{ ... }}`), which takes those effects where it is built"
+                ),
+            ));
         } else {
             return Ok(());
         };
@@ -1053,7 +1060,7 @@ impl Checker {
             format!(
                 "{what} cannot be used as a `Handler` value here: {reason}. A `with` given a \
                  handler only by its type cannot account for that. Install it with `with` \
-                 directly, or bind it with `let` first"
+                 directly"
             ),
         ))
     }

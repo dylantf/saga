@@ -360,8 +360,9 @@ impl Checker {
                 self.collected_diagnostics.push(Diagnostic::error_at(
                     *span,
                     format!(
-                        "where clause references unknown type variable '{}' in handler '{}'",
-                        bound.type_var, name
+                        "where clause references unknown type variable '{}' in {}",
+                        bound.type_var,
+                        handler_label(name)
                     ),
                 ));
             }
@@ -835,7 +836,7 @@ impl Checker {
             if !undeclared.is_empty() {
                 let mut sorted = undeclared;
                 sorted.sort();
-                let label = format!("handler '{}'", name);
+                let label = handler_label(name);
                 if declared_effects.is_empty() {
                     return Err(Diagnostic::error_at(
                         err_span,
@@ -874,8 +875,8 @@ impl Checker {
                         self.collected_diagnostics.push(Diagnostic::error_at(
                             effect_ref.span,
                             format!(
-                                "handler '{}' is missing {} from effect '{}'",
-                                name,
+                                "{} is missing {} from effect '{}'",
+                                handler_label(name),
                                 missing.join(", "),
                                 effect_ref.name,
                             ),
@@ -1028,6 +1029,7 @@ impl Checker {
             arm_spans,
             where_constraints,
             source_module: self.current_module.clone(),
+            built: false,
         };
         self.handlers.insert(name.into(), info.clone());
         if let Some(module) = &self.current_module {
@@ -1066,4 +1068,15 @@ impl Checker {
     }
 
     // --- Trait constraint checking ---
+}
+
+/// How errors name the handler `name`: a handler expression is registered
+/// under a synthetic name (`__handler_expr_<id>`) that means nothing to the
+/// user.
+fn handler_label(name: &str) -> String {
+    if name.starts_with("__handler_expr_") {
+        "this handler expression".to_string()
+    } else {
+        format!("handler '{name}'")
+    }
 }
