@@ -71,7 +71,7 @@ impl Checker {
             let module_path: Vec<String> = import.module.split('.').map(str::to_string).collect();
             let exports = self
                 .load_module(&module_path, HEADER_SPAN)
-                .map_err(|diagnostic| diagnostic.message)?;
+                .map_err(|errors| errors.to_string())?;
             let prefix = import
                 .alias
                 .as_deref()

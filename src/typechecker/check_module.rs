@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{Checker, Diagnostic, Scheme};
+use super::{Checker, Diagnostic, ModuleErrors, Scheme};
 use crate::token::Span;
 
 mod codegen_info;
@@ -76,7 +76,7 @@ impl Checker {
         alias: Option<&str>,
         exposing: Option<&crate::ast::Exposing>,
         span: Span,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<(), ModuleErrors> {
         let module_name = module_path.join(".");
         let prefix = alias
             .map(|a| a.to_string())
@@ -112,13 +112,13 @@ impl Checker {
             (Some(crate::ast::Exposing::All { .. }), Some(items)) => Some(items.as_slice()),
             (Some(crate::ast::Exposing::All { .. }), None) => unreachable!(),
         };
-        self.inject_exports(
+        Ok(self.inject_exports(
             exports.as_ref(),
             &module_name,
             &prefix,
             exposing_items,
             span,
-        )
+        )?)
     }
 
     /// Parse, typecheck, and cache a module without injecting it into the
@@ -131,7 +131,7 @@ impl Checker {
         &mut self,
         module_path: &[String],
         span: Span,
-    ) -> Result<Arc<ModuleExports>, Diagnostic> {
+    ) -> Result<Arc<ModuleExports>, ModuleErrors> {
         let module_name = module_path.join(".");
 
         let is_builtin = builtin_module_source(module_path).is_some();
@@ -144,7 +144,7 @@ impl Checker {
                         "cannot import '{}': user module imports require a project (create a project.toml)",
                         module_name
                     ),
-                ));
+                ).into());
             }
             Some(root) => Some(root.clone()),
             None => None,
@@ -156,7 +156,7 @@ impl Checker {
                 format!(
                     "internal error: module '{module_name}' is already loading outside the active import SCC"
                 ),
-            ));
+            ).into());
         }
 
         // Resolve the module to a file path (or detect that it's a builtin)
@@ -206,12 +206,12 @@ impl Checker {
                             "module '{}' is private to its package and not listed in `expose`",
                             module_name
                         ),
-                    ));
+                    ).into());
                 }
                 return Err(Diagnostic::error_at(
                     span,
                     format!("unknown module '{}'", module_name),
-                ));
+                ).into());
             }
             path
         };
@@ -248,6 +248,7 @@ impl Checker {
                         span,
                         format!("internal error: SCC did not produce exports for '{module_name}'"),
                     )
+                    .into()
                 });
         }
 
@@ -295,9 +296,14 @@ impl Checker {
                 &mut cache,
             )
         });
-        timed_import_phase(&module_name, "expand_derives", || {
+        let derive_errors = timed_import_phase(&module_name, "expand_derives", || {
             crate::derive::expand_derives(&mut program, &imported)
         });
+        if !derive_errors.is_empty() {
+            return Err(ModuleErrors(
+                derive_errors.into_iter().map(|e| in_module("type", e)).collect(),
+            ));
+        }
         timed_import_phase(&module_name, "desugar", || {
             crate::desugar::desugar_program(&mut program)
         });
@@ -356,9 +362,17 @@ impl Checker {
         // summaries the parent already parsed (and vice versa).
         mod_checker.modules.derive_summary_cache = Arc::clone(&self.modules.derive_summary_cache);
         mod_checker.current_module = Some(module_name.clone());
-        mod_checker
-            .check_program_inner(&mut program)
-            .map_err(|mut errs| in_module("type", errs.swap_remove(0)))?;
+        // Every error in the module, not only the first.
+        let mut errors = mod_checker.check_program_inner(&mut program).err().unwrap_or_default();
+        errors.extend(mod_checker.collected_errors());
+        if !errors.is_empty() {
+            return Err(ModuleErrors(
+                errors.into_iter().map(|e| in_module("type", e)).collect(),
+            ));
+        }
+        if !is_builtin {
+            mod_checker.finish_warnings();
+        }
 
         // Update the stored program with the resolved AST (resolve_names ran during check)
         self.modules
@@ -497,7 +511,7 @@ impl Checker {
         self.modules.prelude_snapshot = Some(Arc::new(snapshot));
     }
 
-    fn load_module_scc(&mut self, modules: &[String], span: Span) -> Result<(), Diagnostic> {
+    fn load_module_scc(&mut self, modules: &[String], span: Span) -> Result<(), ModuleErrors> {
         let project_root = self.modules.project_root.clone();
         self.ensure_prelude_snapshot(&project_root);
 
@@ -545,7 +559,12 @@ impl Checker {
                     &mut cache,
                 )
             };
-            crate::derive::expand_derives(&mut program, &imported);
+            let derive_errors = crate::derive::expand_derives(&mut program, &imported);
+            if !derive_errors.is_empty() {
+                return Err(ModuleErrors(
+                    derive_errors.into_iter().map(|e| in_module("type", e)).collect(),
+                ));
+            }
             crate::desugar::desugar_program(&mut program);
             self.modules
                 .programs
@@ -574,18 +593,20 @@ impl Checker {
             mod_checker.modules.active_scc_headers = Some(headers.clone());
             mod_checker.modules.loading = self.modules.loading.clone();
             mod_checker.current_module = Some(module_name.clone());
-            if let Err(mut errors) = mod_checker.check_program_inner(&mut program) {
+            let mut errors = mod_checker.check_program_inner(&mut program).err().unwrap_or_default();
+            errors.extend(mod_checker.collected_errors());
+            if !errors.is_empty() {
                 for module in modules {
                     self.modules.loading.remove(module);
                 }
                 let (path, source) = &sources[module_name];
-                return Err(Diagnostic::in_imported_module(
+                return Err(ModuleErrors::in_imported_module(
                     span,
                     "type",
                     module_name,
                     Some(path),
                     source,
-                    errors.swap_remove(0),
+                    errors,
                 ));
             }
 
@@ -610,6 +631,7 @@ impl Checker {
                     .entry(k.clone())
                     .or_insert(v.clone());
             }
+            mod_checker.finish_warnings();
             checked_modules.push((module_name.clone(), program, mod_checker));
         }
 

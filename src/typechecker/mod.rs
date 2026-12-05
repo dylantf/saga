@@ -218,6 +218,15 @@ impl Checker {
         self.modules.registered_canonical.remove(module_name);
     }
 
+    /// The errors checking collected without stopping.
+    pub(crate) fn collected_errors(&self) -> Vec<Diagnostic> {
+        self.collected_diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, Severity::Error))
+            .cloned()
+            .collect()
+    }
+
     /// Drain errors from collected_diagnostics, leaving warnings in place.
     pub(crate) fn drain_errors(&mut self) -> Vec<Diagnostic> {
         let (errors, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.collected_diagnostics)
@@ -557,7 +566,7 @@ impl Checker {
     pub fn try_typecheck_import_by_name(
         &mut self,
         module_name: &str,
-    ) -> std::result::Result<(), Diagnostic> {
+    ) -> std::result::Result<(), ModuleErrors> {
         let parts: Vec<String> = module_name.split('.').map(|s| s.to_string()).collect();
         let span = crate::token::Span { start: 0, end: 0 };
         self.typecheck_import(&parts, None, None, span)
@@ -569,7 +578,7 @@ impl Checker {
     pub fn try_load_module_by_name(
         &mut self,
         module_name: &str,
-    ) -> std::result::Result<(), Diagnostic> {
+    ) -> std::result::Result<(), ModuleErrors> {
         let parts: Vec<String> = module_name.split('.').map(|s| s.to_string()).collect();
         let span = crate::token::Span { start: 0, end: 0 };
         self.load_module(&parts, span).map(|_| ())

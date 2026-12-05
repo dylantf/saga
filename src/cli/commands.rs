@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::build::*;
 use super::color;
+use super::diagnostics::print_project_module_warnings;
 
 fn test_timeout() -> Duration {
     let secs = std::env::var("SAGA_TEST_TIMEOUT_SECS")
@@ -137,7 +138,7 @@ pub fn cmd_check(file: Option<&str>) {
                 let module_map = checker.module_map().cloned().unwrap_or_default();
                 for exposed in &lib.expose {
                     if module_map.contains_key(exposed) {
-                        checker.typecheck_import_by_name(exposed);
+                        check_exposed_module(&mut checker, exposed);
                     } else {
                         eprintln!("Error: exposed module '{}' not found in project", exposed);
                         std::process::exit(1);
@@ -145,7 +146,8 @@ pub fn cmd_check(file: Option<&str>) {
                 }
             }
             let result = checker.to_result();
-            let warning_count = result.warnings().len();
+            let warning_count = result.warnings().len()
+                + print_project_module_warnings(&result, &project_root);
             if warning_count > 0 {
                 eprintln!(
                     "{}",

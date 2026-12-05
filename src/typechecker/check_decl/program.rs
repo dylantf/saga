@@ -405,6 +405,19 @@ impl Checker {
                 self.collected_diagnostics.push(e);
             }
         }
+        self.finish_warnings();
+        let module = self.current_module.clone();
+        let result = timed_typecheck_phase(module.as_deref(), "to_result", || build_result(self));
+        if let Some(start) = total_start {
+            trace_typecheck_phase(module.as_deref(), "check_program_total", start.elapsed());
+        }
+        result
+    }
+
+    /// The warnings that need the whole module checked first: unused
+    /// functions and variables, and the deferred ones that wait for final
+    /// types. Run once per module, after `check_program_inner`.
+    pub(crate) fn finish_warnings(&mut self) {
         let module = self.current_module.clone();
         timed_typecheck_phase(module.as_deref(), "check_unused_functions", || {
             self.check_unused_functions()
@@ -413,11 +426,6 @@ impl Checker {
             self.check_unused_variables()
         });
         timed_typecheck_phase(module.as_deref(), "zonk_warnings", || self.zonk_warnings());
-        let result = timed_typecheck_phase(module.as_deref(), "to_result", || build_result(self));
-        if let Some(start) = total_start {
-            trace_typecheck_phase(module.as_deref(), "check_program_total", start.elapsed());
-        }
-        result
     }
 
     /// Internal implementation of check_program.
@@ -917,7 +925,7 @@ impl Checker {
                 timed_typecheck_phase(current_module.as_deref(), &phase, || {
                     self.typecheck_import(module_path, alias.as_deref(), exposing.as_ref(), *span)
                 })
-                .map_err(|e| vec![e])?;
+                .map_err(|e| e.0)?;
             }
         }
         Ok(())
@@ -955,7 +963,7 @@ impl Checker {
                 Ok(exports) => {
                     self.register_module_canonical_exports(&exports, module_name, None, None);
                 }
-                Err(d) => self.collected_diagnostics.push(d),
+                Err(errors) => self.collected_diagnostics.extend(errors.0),
             }
         }
     }

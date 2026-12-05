@@ -109,6 +109,69 @@ fn print_imported_diagnostic(
     }
 }
 
+/// An error from loading a module that nothing in the project imports from
+/// source (a library's exposed module): shown where it is, then the modules
+/// it was reached through.
+pub fn print_module_error(d: &typechecker::Diagnostic) {
+    let Some(origin) = &d.origin else {
+        eprintln!("{}: {}", color::red("Error"), d.message);
+        return;
+    };
+    let mut kind = origin.kind.clone();
+    if let Some(first) = kind.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    let label = color::red(&format!("{kind} error"));
+    let path = match &origin.path {
+        Some(path) => display_path(path),
+        None => origin.module.clone(),
+    };
+    print_diagnostic(&origin.source, &path, &label, origin.span, &origin.message);
+    if !origin.via.is_empty() {
+        eprintln!(
+            "  (in module {}, imported through {})",
+            origin.module,
+            origin.via.join(" -> ")
+        );
+    }
+}
+
+/// Print the warnings found in the project's own modules other than the
+/// entry module (whose warnings print when it is checked): not the stdlib's
+/// or dependencies'. In path order; returns how many were printed.
+pub fn print_project_module_warnings(
+    result: &typechecker::CheckResult,
+    project_root: &std::path::Path,
+) -> usize {
+    let mut modules: Vec<(String, std::path::PathBuf)> = result
+        .module_check_results()
+        .iter()
+        .filter(|(_, module)| !module.warnings().is_empty())
+        .filter_map(|(name, _)| {
+            let path = result.resolve_module_path(name)?;
+            let relative = path.strip_prefix(project_root).ok()?;
+            let first = relative.components().next()?.as_os_str();
+            (first != "deps" && first != "_build")
+                .then(|| (name.clone(), relative.to_path_buf()))
+        })
+        .collect();
+    modules.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut count = 0;
+    for (name, relative) in modules {
+        let Ok(source) = std::fs::read_to_string(project_root.join(&relative)) else {
+            continue;
+        };
+        let path = relative.display().to_string();
+        let mut warnings = result.module_check_results()[&name].warnings();
+        warnings.sort_by_key(|w| w.span.map(|span| span.start));
+        for w in warnings {
+            print_tc_diagnostic(&source, &path, w);
+            count += 1;
+        }
+    }
+    count
+}
+
 /// `path` relative to the working directory when it is inside it.
 fn display_path(path: &std::path::Path) -> String {
     std::env::current_dir()

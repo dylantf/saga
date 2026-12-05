@@ -1940,6 +1940,57 @@ main () = ()
 }
 
 #[test]
+fn imported_module_errors_link_to_where_they_are() {
+    let root = temp_project("imported-error-location");
+    let main_path = root.join("src/Main.saga");
+    let lib_path = root.join("src/Lib.saga");
+    std::fs::write(&lib_path, "module Lib\n\npub fun f : Int -> Int\nf n = n + \"x\"\n")
+        .expect("write lib module");
+    let main_source = "module Main\n\nimport Lib\n\nmain () = dbg (Lib.f 1)\n";
+    std::fs::write(&main_path, main_source).expect("write main module");
+
+    let mut lsp = LspHarness::start();
+    lsp.initialize();
+    let uri = file_uri(&main_path);
+    lsp.send_notification(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "saga",
+                "version": 1,
+                "text": main_source
+            }
+        }),
+    );
+    let params = wait_for_diagnostics(&lsp, &uri, 1, 2);
+    let _ = std::fs::remove_dir_all(&root);
+
+    let diagnostics = params["diagnostics"].as_array().expect("diagnostics array");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| {
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("type error in module 'Lib'"))
+        })
+        .unwrap_or_else(|| panic!("expected an error from Lib, got {diagnostics:?}"));
+    // Shown on the import, in the open file...
+    assert_eq!(diagnostic["range"]["start"]["line"], 2);
+    // ...linking to the expression in Lib.saga.
+    let related = &diagnostic["relatedInformation"][0];
+    assert_eq!(related["location"]["uri"], file_uri(&lib_path));
+    assert_eq!(related["location"]["range"]["start"]["line"], 3);
+    assert_eq!(related["location"]["range"]["start"]["character"], 6);
+    assert!(
+        related["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("type error in module Lib: ")),
+        "{related}"
+    );
+}
+
+#[test]
 fn diagnostics_report_undefined_trait_in_open_module() {
     let root = temp_project("open-undefined-trait-diagnostic");
     let main_path = root.join("src/Main.saga");
