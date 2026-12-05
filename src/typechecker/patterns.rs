@@ -582,7 +582,7 @@ impl Checker {
                 vec![SPat::Wildcard; arity],
             )];
             if exh::useful(&ctx, &matrix, &row) {
-                missing_ctors.push(ctor_name.as_str());
+                missing_ctors.push(exh::format_witness(&row));
             }
         }
 

@@ -2602,6 +2602,91 @@ let x = case Just 42 {
 }
 
 #[test]
+fn non_exhaustive_case_on_prelude_types() {
+    // Variants of imported types are looked up by the type's canonical name;
+    // they were once registered under the bare name and never found.
+    for (src, missing) in [
+        ("let x = case Just 1 {\n  Just n -> n\n}", "missing Nothing"),
+        ("let x = case Ok 1 {\n  Ok n -> n\n}", "missing Err(_)"),
+        (
+            "fun f : Maybe Int -> Int\nf (Just n) = n",
+            "missing Nothing",
+        ),
+        (
+            "fun f : Result Int String -> Int\nf r = do {\n  Ok n <- r\n  n\n} else {\n  Ok n -> n\n}",
+            "missing Err(_)",
+        ),
+    ] {
+        let err = check(src)
+            .err()
+            .unwrap_or_else(|| panic!("expected an error for:\n{src}"));
+        assert!(
+            err.message.contains("non-exhaustive") && err.message.contains(missing),
+            "expected `{missing}` for:\n{src}\ngot: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn mismatch_messages_name_the_wanted_type_as_expected() {
+    // The annotation or signature is what is expected; the expression's own
+    // type is what it got.
+    for src in [
+        // A body against its signature.
+        "fun f : Int -> String\nf n = n",
+        // A `let` annotation.
+        "fun f : Unit -> String\nf () = {\n  let x : String = 1\n  x\n}",
+        // An ascription.
+        "fun f : Unit -> String\nf () = (1 : String)",
+        // An argument against its parameter.
+        "fun g : String -> String\ng s = s\nfun f : Unit -> String\nf () = g 1",
+    ] {
+        let err = check(src).err().unwrap_or_else(|| panic!("expected an error for:\n{src}"));
+        assert_eq!(
+            err.message, "type mismatch: expected String, got Int",
+            "for:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn let_with_a_refutable_pattern_needs_assert() {
+    let err = check("fun f : Maybe Int -> Int\nf m = {\n  let Just(x) = m\n  x\n}")
+        .err()
+        .expect("expected type error");
+    assert!(
+        err.message.contains("refutable pattern in let binding: not covered: Nothing"),
+        "got: {}",
+        err.message
+    );
+    check("fun f : Maybe Int -> Int\nf m = {\n  let assert Just(x) = m\n  x\n}").unwrap();
+}
+
+#[test]
+fn non_exhaustive_witnesses_are_written_as_patterns() {
+    let err =
+        check("let x = case (Just 1, [1]) {\n  (Just x, []) -> x\n  (Nothing, _ :: _) -> 2\n}")
+            .err()
+            .expect("expected type error");
+    assert!(
+        err.message
+            .ends_with("missing (Just(_), _ :: _), (Nothing, [])"),
+        "got: {}",
+        err.message
+    );
+    let err = check("let x = case { a: Just 1, b_c: True } {\n  { a: Just x, b_c: True } -> x\n}")
+        .err()
+        .expect("expected type error");
+    assert!(
+        err.message
+            .ends_with("missing { a: Nothing, b_c: _ }, { a: Just(_), b_c: False }"),
+        "got: {}",
+        err.message
+    );
+}
+
+#[test]
 fn non_exhaustive_case_three_variants() {
     let result = check(
         "type Color = Red | Green | Blue
@@ -3154,7 +3239,7 @@ f xs = case xs {
         "expected non-exhaustive error, got: {}",
         err.message
     );
-    assert!(err.message.contains("Nil"));
+    assert!(err.message.ends_with("missing []"), "got: {}", err.message);
 }
 
 #[test]
@@ -3171,7 +3256,7 @@ f xs = case xs {
         "expected non-exhaustive error, got: {}",
         err.message
     );
-    assert!(err.message.contains("Cons"));
+    assert!(err.message.ends_with("missing _ :: _"), "got: {}", err.message);
 }
 
 #[test]
