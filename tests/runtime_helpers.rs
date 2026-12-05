@@ -1,5 +1,6 @@
 //! Tests for the function-value call helpers in `src/stdlib/runtime.erl`
-//! (`saga_runtime:apply_n/2` and `saga_runtime:apply_cps/4`).
+//! (`saga_runtime:apply_n/2` and `saga_runtime:apply_cps/4`), and for the
+//! `Std.Async` bridge (`src/stdlib/Async.bridge.erl`).
 //!
 //! The helpers are exercised directly from Erlang with hand-written funs as
 //! stand-ins for compiled Saga function values, so these tests do not depend
@@ -13,6 +14,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 const RUNTIME_SRC: &str = include_str!("../src/stdlib/runtime.erl");
+const ASYNC_BRIDGE_SRC: &str = include_str!("../src/stdlib/Async.bridge.erl");
 
 /// Wall-clock limit for each `erlc`/`erl` child.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -40,31 +42,36 @@ const PRELUDE: &str = r#"
     end,
 "#;
 
-/// Directory holding the compiled `saga_runtime.beam`, built once per test
-/// process.
+/// Directory holding the compiled `saga_runtime.beam` and
+/// `std_async_bridge.beam`, built once per test process.
 fn runtime_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("saga_runtime_helpers_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("saga_runtime.erl");
-        std::fs::write(&src, RUNTIME_SRC).unwrap();
-        let output = run_bounded(
-            std::process::Command::new("erlc")
-                .arg("-Werror")
-                .arg("-o")
-                .arg(&dir)
-                .arg(&src),
-            LIMIT,
-        )
-        .expect("failed to run erlc on runtime.erl");
-        assert!(
-            output.status.success(),
-            "erlc failed on runtime.erl:\n{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        for (file, src) in [
+            ("saga_runtime.erl", RUNTIME_SRC),
+            ("std_async_bridge.erl", ASYNC_BRIDGE_SRC),
+        ] {
+            let path = dir.join(file);
+            std::fs::write(&path, src).unwrap();
+            let output = run_bounded(
+                std::process::Command::new("erlc")
+                    .arg("-Werror")
+                    .arg("-o")
+                    .arg(&dir)
+                    .arg(&path),
+                LIMIT,
+            )
+            .unwrap_or_else(|e| panic!("failed to run erlc on {file}: {e}"));
+            assert!(
+                output.status.success(),
+                "erlc failed on {file}:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         dir
     })
 }
@@ -473,5 +480,61 @@ fn apply_n_bare_behaviour_is_unchanged() {
         ]
         "#,
         "[3,true,6,12,{badfun,42},true,{saga_partial_application_limit,14,1,13}]",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Std.Async bridge: a task that fails makes `wait` panic
+// ---------------------------------------------------------------------------
+
+#[test]
+fn async_wait_returns_the_task_result_and_leaves_no_messages() {
+    assert_eval(
+        r#"
+        F = std_async_bridge:start(fun(unit) -> 7 end),
+        V = std_async_bridge:wait(F),
+        timer:sleep(50),
+        {V, erlang:process_info(self(), messages)}
+        "#,
+        "{7,{messages,[]}}",
+    );
+}
+
+#[test]
+fn async_wait_panics_with_the_task_panic() {
+    assert_eval(
+        r#"
+        F = std_async_bridge:start(fun(unit) ->
+            erlang:error({saga_error, panic, <<"boom">>, <<"M">>, <<"f">>, <<"m.saga">>, 3})
+        end),
+        Caught(fun() -> std_async_bridge:wait(F) end)
+        "#,
+        r#"{saga_error,panic,<<"async task failed: boom">>,<<"M">>,<<"f">>,<<"m.saga">>,3}"#,
+    );
+}
+
+#[test]
+fn async_wait_panics_when_the_task_crashes() {
+    assert_eval(
+        r#"
+        F = std_async_bridge:start(fun(unit) -> 1 div 0 end),
+        Caught(fun() -> std_async_bridge:wait(F) end)
+        "#,
+        r#"{saga_error,panic,<<"async task failed: arithmetic error (e.g. division by zero)">>,<<>>,<<>>,<<>>,0}"#,
+    );
+}
+
+/// A task killed before it replies: without the monitor, `wait` would wait
+/// forever.
+#[test]
+fn async_wait_panics_when_the_task_is_killed() {
+    assert_eval(
+        r#"
+        F = std_async_bridge:start(fun(unit) -> receive never -> ok end end),
+        {monitors, [{process, Pid}]} = erlang:process_info(self(), monitors),
+        exit(Pid, kill),
+        Caught(fun() -> std_async_bridge:wait(F) end)
+        "#,
+        r#"{saga_error,panic,<<"async task failed: its process exited: killed">>,<<>>,<<>>,<<>>,0}"#,
     );
 }

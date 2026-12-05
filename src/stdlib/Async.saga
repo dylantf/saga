@@ -20,7 +20,9 @@ fun start : (f: Unit -> a) -> Future a
 fun wait : (future: Future a) -> a
 
 #@ Default handler for Async that spawns a process per async call. Awaiting
-#@ a future blocks until that future's result arrives.
+#@ a future blocks until that future's result arrives. If the computation
+#@ panics or crashes instead, awaiting it panics with
+#@ "async task failed: <reason>" (recoverable with `catch_panic`).
 pub handler async_handler for Async {
   async f = resume (start f)
   await future = resume (wait future)

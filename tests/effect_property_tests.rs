@@ -8869,3 +8869,30 @@ result () = {
 "#;
     check_result_string("async_futures_by_identity", src, "two1");
 }
+
+/// A task that panics makes `await` panic, where the caller waits for the
+/// result, instead of leaving the caller waiting forever.
+#[test]
+fn awaiting_a_failed_async_task_panics() {
+    let src = r#"module Main
+
+import Std.Async (Async, async_handler)
+import Std.Process (catch_panic)
+
+fun boom : Unit -> Int
+boom () = panic "boom"
+
+pub fun result : Unit -> String
+result () = {
+  let caught = catch_panic (fun () -> {
+    let f = async! (fun () -> boom ())
+    await! f
+  } with async_handler)
+  case caught {
+    Ok _ -> "no panic"
+    Err msg -> msg
+  }
+}
+"#;
+    check_result_string("awaiting_a_failed_async_task", src, "async task failed: boom");
+}
