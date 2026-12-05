@@ -75,8 +75,11 @@ handler to_result for Fail String {
   return value = Ok value
 }
 
+# `fail` is declared as `e -> a`: the code that called `fail!` may expect any
+# type back, so a handler can't `resume` it with an `Int`. It answers the whole
+# computation with the fallback instead.
 handler int_fallback for Fail String {
-  fail _ = resume 0
+  fail _ = 0
 }
 
 handler to_result_g for FailG a {
@@ -508,7 +511,7 @@ tests () = {
         let result = safe_div 10 0 with to_result
         assert_eq result (Err "division by zero")
       })
-      test "resume with fallback value" (fun () -> {
+      test "fallback value" (fun () -> {
         let result = safe_div 10 0 with int_fallback
         assert_eq result 0
       })
@@ -562,7 +565,7 @@ tests () = {
       })
       test "inline fail handler" (fun () -> {
         let result = safe_div 10 0 with {
-          fail _ = resume 42
+          fail _ = 42
         }
         assert_eq result 42
       })

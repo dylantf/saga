@@ -693,21 +693,27 @@ impl Checker {
                     // are chosen by whoever performs the operation. The
                     // effect's own parameters are not: the application of
                     // the effect being handled says what they are.
-                    let arm_effect_arg_vars: Vec<(u32, String)> = match op_sig {
-                        Some(ref sig) => {
-                            let mut own_params = Vec::new();
-                            if let Some(mapping) =
-                                self.effect_meta.type_param_cache.get(&sig.effect_name)
-                            {
-                                for ty in mapping.values() {
-                                    super::unify::collect_free_vars(ty, &mut own_params);
-                                }
-                            }
-                            self.op_sig_effect_arg_vars(sig)
-                                .into_iter()
-                                .filter(|(var, _)| !own_params.contains(var))
-                                .collect()
+                    let mut own_params = Vec::new();
+                    if let Some(ref sig) = op_sig
+                        && let Some(mapping) =
+                            self.effect_meta.type_param_cache.get(&sig.effect_name)
+                    {
+                        for ty in mapping.values() {
+                            super::unify::collect_free_vars(ty, &mut own_params);
                         }
+                    }
+                    let arm_effect_arg_vars: Vec<(u32, String)> = match op_sig {
+                        Some(ref sig) => self
+                            .op_sig_effect_arg_vars(sig)
+                            .into_iter()
+                            .filter(|(var, _)| !own_params.contains(var))
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    // All the type variables the performer chooses, not only
+                    // those used as effect arguments.
+                    let arm_op_type_vars: Vec<u32> = match op_sig {
+                        Some(ref sig) => Self::op_sig_type_vars(sig, &own_params),
                         None => Vec::new(),
                     };
 
@@ -823,6 +829,25 @@ impl Checker {
                         &arm_effs.effects,
                         Some(&answer_ty),
                         &format!("operation `{}`", arm.op_name),
+                        arm.span,
+                    )?;
+                    self.check_op_type_vars_abstract(
+                        &arm_op_type_vars,
+                        || {
+                            let mut types = vec![answer_ty.clone()];
+                            types.extend(own_params.iter().map(|var| Type::Var(*var)));
+                            let resume_effects = self.sub.apply_effect_row(&resume_row);
+                            self.vars_outside_arm(
+                                &saved_env,
+                                &types,
+                                &[
+                                    &arm_effs.effects,
+                                    &resume_effects.effects,
+                                    &handled_entries,
+                                ],
+                            )
+                        },
+                        &arm.op_name,
                         arm.span,
                     )?;
 

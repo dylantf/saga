@@ -235,6 +235,10 @@ pub fn bridge_files() -> Vec<(&'static str, &'static str)> {
         ),
         ("runtime.erl", include_str!("../../src/stdlib/runtime.erl")),
         (
+            "Async.bridge.erl",
+            include_str!("../../src/stdlib/Async.bridge.erl"),
+        ),
+        (
             "Time.bridge.erl",
             include_str!("../../src/stdlib/Time.bridge.erl"),
         ),

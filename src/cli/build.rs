@@ -433,6 +433,10 @@ fn stdlib_bridge_files() -> Vec<(&'static str, &'static str)> {
         ),
         ("saga_runtime.erl", include_str!("../stdlib/runtime.erl")),
         (
+            "std_async_bridge.erl",
+            include_str!("../stdlib/Async.bridge.erl"),
+        ),
+        (
             "std_time_bridge.erl",
             include_str!("../stdlib/Time.bridge.erl"),
         ),

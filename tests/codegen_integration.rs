@@ -842,8 +842,8 @@ main () = {
 
     let out = emit_elaborated_with_std(src);
     assert!(
-        out.contains("call 'erlang':'spawn'"),
-        "async_handler should be able to use beam_actor native ops\n{out}"
+        out.contains("call 'std_async_bridge':'start'"),
+        "async_handler should start futures through its bridge\n{out}"
     );
     assert_core_compiles(&out);
 }

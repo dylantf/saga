@@ -1236,6 +1236,148 @@ impl Checker {
         out
     }
 
+    /// The type variables of an instantiated operation signature other than
+    /// `own` (the effect's own parameters, which the effect being handled
+    /// fixes): `a` in `pick : List a -> a`, and those used as effect
+    /// arguments. Whoever performs the operation chooses them, afresh at
+    /// each perform. Row variables are left out (`collect_rigid_row_vars`
+    /// covers those).
+    pub(crate) fn op_sig_type_vars(sig: &super::EffectOpSig, own: &[u32]) -> Vec<u32> {
+        fn collect(ty: &Type, out: &mut Vec<u32>) {
+            match ty {
+                Type::Var(id) => {
+                    if !out.contains(id) {
+                        out.push(*id);
+                    }
+                }
+                Type::Fun(a, b, row) => {
+                    collect(a, out);
+                    collect(b, out);
+                    for entry in &row.effects {
+                        for arg in &entry.args {
+                            collect(arg, out);
+                        }
+                    }
+                }
+                Type::Con(_, args) => {
+                    for arg in args {
+                        collect(arg, out);
+                    }
+                }
+                Type::Record(fields) => {
+                    for (_, ty) in fields {
+                        collect(ty, out);
+                    }
+                }
+                Type::Error => {}
+            }
+        }
+        let mut out = Vec::new();
+        for (_, ty) in &sig.params {
+            collect(ty, &mut out);
+        }
+        collect(&sig.return_type, &mut out);
+        for entry in &sig.needs.effects {
+            for arg in &entry.args {
+                collect(arg, &mut out);
+            }
+        }
+        out.retain(|var| !own.contains(var));
+        out
+    }
+
+    /// The free type variables, after substitution, of what outlives a
+    /// handler arm: the environment it was checked in, and `types` and
+    /// `rows` (its answer type, what it performs, the effects being
+    /// handled, what `resume` performs).
+    pub(crate) fn vars_outside_arm(
+        &self,
+        env: &super::TypeEnv,
+        types: &[Type],
+        rows: &[&[super::EffectEntry]],
+    ) -> Vec<u32> {
+        let mut out = env.free_vars(&self.sub);
+        for ty in types {
+            collect_free_vars(&self.sub.apply(ty), &mut out);
+        }
+        for entries in rows {
+            for entry in entries.iter() {
+                for arg in &entry.args {
+                    collect_free_vars(&self.sub.apply(arg), &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// A handler arm implements its operation's declared signature, which
+    /// every perform site instantiates afresh: the arm must work for every
+    /// choice of the operation's type variables (`vars`, from
+    /// `op_sig_type_vars`). Once the arm is checked, each must still be a
+    /// variable of its own: not pinned to a type (`pick xs = resume 1` for
+    /// `pick : List a -> a`), not merged with another of them, and not tied
+    /// to anything that outlives the arm (`outside`, from
+    /// `vars_outside_arm`), which sees a single type where each perform
+    /// chooses its own.
+    pub(crate) fn check_op_type_vars_abstract(
+        &self,
+        vars: &[u32],
+        outside: impl FnOnce() -> Vec<u32>,
+        op_name: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let mut roots: Vec<u32> = Vec::new();
+        for var in vars {
+            match self.sub.apply(&Type::Var(*var)) {
+                Type::Var(root) => {
+                    if roots.contains(&root) {
+                        return Err(Diagnostic::error_at(
+                            span,
+                            format!(
+                                "operation `{op_name}` is declared with independent type \
+                                 variables, but this arm only works when two of them are the \
+                                 same type. Whoever performs `{op_name}` chooses them; make the \
+                                 arm work for every choice, or use one variable for both in \
+                                 the declaration"
+                            ),
+                        ));
+                    }
+                    roots.push(root);
+                }
+                Type::Error => {}
+                other => {
+                    let shown = self.prettify_type(&other);
+                    return Err(Diagnostic::error_at(
+                        span,
+                        format!(
+                            "operation `{op_name}` is declared to work at any type, but this arm \
+                             only works when that type is `{shown}`. Whoever performs \
+                             `{op_name}` chooses the type; make the arm work for every type, or \
+                             write `{shown}` in the declaration"
+                        ),
+                    ));
+                }
+            }
+        }
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let outside = outside();
+        if roots.iter().any(|root| outside.contains(root)) {
+            return Err(Diagnostic::error_at(
+                span,
+                format!(
+                    "operation `{op_name}` is declared to work at any type, but this arm passes \
+                     that type on to its surroundings (its result, an effect it performs, or \
+                     something defined outside the handler). Whoever performs `{op_name}` \
+                     chooses the type, each time, while the surroundings see a single type; \
+                     make the arm work for every type"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Collect the row variables written in a declared type, with the
     /// effects named next to each. See `Checker::rigid_row_vars`.
     pub(crate) fn collect_rigid_row_vars(

@@ -539,11 +539,27 @@ impl Checker {
 
             let mut op_sig = matched_op.unwrap();
 
-            // The operation's row variables (`..r` on a callback) are stored
-            // once, with the effect. Give this arm its own copies: an arm may
-            // close one (see `check_rigid_row_vars_abstract`), and that must
-            // not reach the other handlers of the effect, where the same
-            // variable would then stand for this arm's effects.
+            // The effect's own parameters: the handler's declaration
+            // (`for Scope String`, `for Scope a`) says what they are.
+            let mut arm_own_params: Vec<u32> = Vec::new();
+            for effect_ref in effect_names {
+                let resolved = self.resolved_effect_name(effect_ref.id, &effect_ref.name);
+                if let Some(info) = self.effects.get(&resolved) {
+                    arm_own_params.extend(info.type_params.iter().copied());
+                }
+            }
+            for ty in handler_type_mapping.values() {
+                crate::typechecker::unify::collect_free_vars(ty, &mut arm_own_params);
+            }
+
+            // The operation's row variables (`..r` on a callback) and type
+            // variables are stored once, with the effect. Give this arm its
+            // own copies: an arm may close a row variable (see
+            // `check_rigid_row_vars_abstract`), and that must not reach the
+            // other handlers of the effect, where the same variable would
+            // then stand for this arm's effects. A handler for the same
+            // operation nested in this arm would likewise find this arm's
+            // type variables in its environment.
             {
                 let mut row_vars = std::collections::HashMap::new();
                 for (_, param_ty) in &op_sig.params {
@@ -552,9 +568,14 @@ impl Checker {
                 Self::collect_rigid_row_vars(&op_sig.return_type, &[], &mut row_vars);
                 Self::collect_rigid_row_vars_in_row(&op_sig.needs, &[], &mut row_vars);
                 let mut ids: Vec<u32> = row_vars.into_keys().collect();
+                for var in Self::op_sig_type_vars(&op_sig, &arm_own_params) {
+                    if !ids.contains(&var) {
+                        ids.push(var);
+                    }
+                }
                 ids.sort_unstable();
-                // A tail that is also a constrained type variable (`..a` for
-                // `a: Trait`) keeps its identity: dictionaries are named
+                // A constrained variable (`a: Trait`, as a type or as a
+                // tail `..a`) keeps its identity: dictionaries are named
                 // after it.
                 ids.retain(|id| !op_sig.constraints.iter().any(|(_, var, _)| var == id));
                 if !ids.is_empty() {
@@ -584,24 +605,15 @@ impl Checker {
 
             // Likewise the type variables the operation uses as effect
             // arguments (`e` in a callback's `needs {Fail e}`). The effect's
-            // own parameters are not among them: the handler's declaration
-            // (`for Scope String`, `for Scope a`) says what they are.
-            let arm_effect_arg_vars: Vec<(u32, String)> = {
-                let mut own_params: Vec<u32> = Vec::new();
-                for effect_ref in effect_names {
-                    let resolved = self.resolved_effect_name(effect_ref.id, &effect_ref.name);
-                    if let Some(info) = self.effects.get(&resolved) {
-                        own_params.extend(info.type_params.iter().copied());
-                    }
-                }
-                for ty in handler_type_mapping.values() {
-                    crate::typechecker::unify::collect_free_vars(ty, &mut own_params);
-                }
-                self.op_sig_effect_arg_vars(&op_sig)
-                    .into_iter()
-                    .filter(|(var, _)| !own_params.contains(var))
-                    .collect()
-            };
+            // own parameters are not among them.
+            let arm_effect_arg_vars: Vec<(u32, String)> = self
+                .op_sig_effect_arg_vars(&op_sig)
+                .into_iter()
+                .filter(|(var, _)| !arm_own_params.contains(var))
+                .collect();
+            // All the type variables the performer chooses, not only those
+            // used as effect arguments.
+            let arm_op_type_vars = Self::op_sig_type_vars(&op_sig, &arm_own_params);
 
             // Bind op params and set resume context, then check body
             let saved_env = self.env.clone();
@@ -673,6 +685,21 @@ impl Checker {
                     &performed,
                     Some(&answer_ty),
                     &format!("operation `{}`", arm.op_name),
+                    arm.span,
+                )?;
+                self.check_op_type_vars_abstract(
+                    &arm_op_type_vars,
+                    || {
+                        let mut types = vec![answer_ty.clone()];
+                        types.extend(arm_own_params.iter().map(|var| Type::Var(*var)));
+                        let resume_effects = self.sub.apply_effect_row(&resume_row);
+                        self.vars_outside_arm(
+                            &saved_env,
+                            &types,
+                            &[&performed, &resume_effects.effects],
+                        )
+                    },
+                    &arm.op_name,
                     arm.span,
                 )?;
             }
