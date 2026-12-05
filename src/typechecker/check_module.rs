@@ -234,9 +234,10 @@ impl Checker {
             && self.modules.active_scc_headers.is_none()
             && let Some(component) = self
                 .cyclic_component_containing(&module_name)
-                .map_err(|msg| Diagnostic::error_at(span, msg))?
+                .map_err(|e| e.reached_through(span, &module_name))?
         {
-            self.load_module_scc(&component, span)?;
+            self.load_module_scc(&component, span)
+                .map_err(|e| e.reached_through(span, &module_name))?;
             return self
                 .modules
                 .exports
@@ -255,27 +256,31 @@ impl Checker {
         let source = if let Some(src) = builtin_module_source(module_path) {
             src.to_string()
         } else {
-            let file_path = resolved_path.expect("non-builtin path resolved above");
-            self.module_source(&file_path).map_err(|e| {
+            let file_path = resolved_path
+                .as_ref()
+                .expect("non-builtin path resolved above");
+            self.module_source(file_path).map_err(|e| {
                 Diagnostic::error_at(span, format!("cannot read module '{}': {}", module_name, e))
             })?
         };
 
+        let in_module = |kind: &str, inner: Diagnostic| {
+            Diagnostic::in_imported_module(
+                span,
+                kind,
+                &module_name,
+                resolved_path.as_deref(),
+                &source,
+                inner,
+            )
+        };
         let mut program = timed_import_phase(&module_name, "lex_parse", || {
             let tokens = crate::lexer::Lexer::new(&source).lex().map_err(|e| {
-                Diagnostic::error_at(
-                    span,
-                    format!("lex error in module '{}': {}", module_name, e.message),
-                )
+                in_module("lex", Diagnostic::error_at(Span { start: e.pos, end: e.pos + 1 }, e.message))
             })?;
             crate::parser::Parser::new(tokens)
                 .parse_program()
-                .map_err(|e| {
-                    Diagnostic::error_at(
-                        span,
-                        format!("parse error in module '{}': {}", module_name, e.message),
-                    )
-                })
+                .map_err(|e| in_module("parse", Diagnostic::error_at(e.span, e.message)))
         })?;
         let imported = timed_import_phase(&module_name, "collect_imported_decls", || {
             let mut cache = self
@@ -353,12 +358,7 @@ impl Checker {
         mod_checker.current_module = Some(module_name.clone());
         mod_checker
             .check_program_inner(&mut program)
-            .map_err(|errs| {
-                Diagnostic::error_at(
-                    span,
-                    format!("type error in module '{}': {}", module_name, errs[0]),
-                )
-            })?;
+            .map_err(|mut errs| in_module("type", errs.swap_remove(0)))?;
 
         // Update the stored program with the resolved AST (resolve_names ran during check)
         self.modules
@@ -503,6 +503,8 @@ impl Checker {
 
         let mut programs: std::collections::HashMap<String, crate::ast::Program> =
             std::collections::HashMap::new();
+        let mut sources: std::collections::HashMap<String, (PathBuf, String)> =
+            std::collections::HashMap::new();
         let module_map = self.modules.map.clone().ok_or_else(|| {
             Diagnostic::error_at(span, "internal error: SCC loading requires a module map")
         })?;
@@ -520,20 +522,16 @@ impl Checker {
             let source = self.module_source(path).map_err(|e| {
                 Diagnostic::error_at(span, format!("cannot read module '{}': {}", module_name, e))
             })?;
+            let in_module = |kind: &str, inner: Diagnostic| {
+                Diagnostic::in_imported_module(span, kind, module_name, Some(path), &source, inner)
+            };
             let tokens = crate::lexer::Lexer::new(&source).lex().map_err(|e| {
-                Diagnostic::error_at(
-                    span,
-                    format!("lex error in module '{}': {}", module_name, e.message),
-                )
+                in_module("lex", Diagnostic::error_at(Span { start: e.pos, end: e.pos + 1 }, e.message))
             })?;
             let mut program = crate::parser::Parser::new(tokens)
                 .parse_program()
-                .map_err(|e| {
-                    Diagnostic::error_at(
-                        span,
-                        format!("parse error in module '{}': {}", module_name, e.message),
-                    )
-                })?;
+                .map_err(|e| in_module("parse", Diagnostic::error_at(e.span, e.message)))?;
+            sources.insert(module_name.clone(), (path.clone(), source.clone()));
             let imported = {
                 let mut cache = self
                     .modules
@@ -576,13 +574,18 @@ impl Checker {
             mod_checker.modules.active_scc_headers = Some(headers.clone());
             mod_checker.modules.loading = self.modules.loading.clone();
             mod_checker.current_module = Some(module_name.clone());
-            if let Err(errors) = mod_checker.check_program_inner(&mut program) {
+            if let Err(mut errors) = mod_checker.check_program_inner(&mut program) {
                 for module in modules {
                     self.modules.loading.remove(module);
                 }
-                return Err(Diagnostic::error_at(
+                let (path, source) = &sources[module_name];
+                return Err(Diagnostic::in_imported_module(
                     span,
-                    format!("type error in module '{}': {}", module_name, errors[0]),
+                    "type",
+                    module_name,
+                    Some(path),
+                    source,
+                    errors.swap_remove(0),
                 ));
             }
 

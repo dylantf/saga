@@ -5,7 +5,7 @@ impl Checker {
     pub(super) fn cyclic_component_containing(
         &mut self,
         module_name: &str,
-    ) -> Result<Option<Vec<String>>, String> {
+    ) -> Result<Option<Vec<String>>, crate::typechecker::Diagnostic> {
         let Some(map) = self.modules.map.as_ref() else {
             return Ok(None);
         };

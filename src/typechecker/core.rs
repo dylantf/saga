@@ -797,6 +797,31 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub message: std::string::String,
     pub span: Option<Span>,
+    /// For an error in an imported module: where it is in that module. The
+    /// diagnostic's own `span` is then the `import` that loaded the module,
+    /// in the file being checked.
+    pub origin: Option<Box<DiagnosticOrigin>>,
+}
+
+/// Where an error found while loading an imported module is, in that
+/// module's own source (see `Diagnostic::in_imported_module`).
+#[derive(Debug, Clone)]
+pub struct DiagnosticOrigin {
+    /// What kind of error it is: "lex", "parse" or "type".
+    pub kind: std::string::String,
+    /// The imported module the error is in (the innermost one, for an error
+    /// in a module imported by an imported module).
+    pub module: std::string::String,
+    /// Its file, or `None` for a builtin (stdlib) module.
+    pub path: Option<std::path::PathBuf>,
+    pub source: std::sync::Arc<str>,
+    pub span: Option<Span>,
+    /// The error as reported in that module, without the module prefix.
+    pub message: std::string::String,
+    /// The modules the import was reached through, outermost first (`[A]`
+    /// for an error in `B` where the file being checked imports `A`, which
+    /// imports `B`).
+    pub via: Vec<std::string::String>,
 }
 
 impl Diagnostic {
@@ -805,7 +830,66 @@ impl Diagnostic {
             severity,
             message: message.into(),
             span: None,
+            origin: None,
         }
+    }
+
+    /// An error in the imported module `module` (a `kind` error: "type",
+    /// "parse", ...), reported at `import_span`, the import that loaded it.
+    /// `inner` is the error as that module's own check reported it, in
+    /// `source` (read from `path`). An error that already has an origin
+    /// (from a module that module imports) keeps it.
+    pub(crate) fn in_imported_module(
+        import_span: Span,
+        kind: &str,
+        module: &str,
+        path: Option<&std::path::Path>,
+        source: &str,
+        inner: Diagnostic,
+    ) -> Self {
+        if inner.origin.is_some() {
+            let mut d = inner.reached_through(import_span, module);
+            d.message = format!("{kind} error in module '{module}': {}", d.message);
+            return d;
+        }
+        Self::imported_module_error(kind, module, path, source, inner).with_span(import_span)
+    }
+
+    /// `in_imported_module` before the import is known: without a span.
+    pub(crate) fn imported_module_error(
+        kind: &str,
+        module: &str,
+        path: Option<&std::path::Path>,
+        source: &str,
+        inner: Diagnostic,
+    ) -> Self {
+        Diagnostic {
+            severity: Severity::Error,
+            message: format!("{kind} error in module '{module}': {}", inner.message),
+            span: None,
+            origin: Some(Box::new(DiagnosticOrigin {
+                kind: kind.to_string(),
+                module: module.to_string(),
+                path: path.map(std::path::Path::to_path_buf),
+                source: std::sync::Arc::from(source),
+                span: inner.span,
+                message: inner.message,
+                via: Vec::new(),
+            })),
+        }
+    }
+
+    /// An error from loading `module` (or a module it imports), reported at
+    /// `import_span`, the import of `module`.
+    pub(crate) fn reached_through(mut self, import_span: Span, module: &str) -> Self {
+        self.span = Some(import_span);
+        if let Some(origin) = &mut self.origin
+            && origin.module != module
+            && origin.via.first().map(String::as_str) != Some(module)
+        {
+            origin.via.insert(0, module.to_string());
+        }
+        self
     }
 
     pub(crate) fn at(
@@ -817,6 +901,7 @@ impl Diagnostic {
             severity,
             message: message.into(),
             span: Some(span),
+            origin: None,
         }
     }
 

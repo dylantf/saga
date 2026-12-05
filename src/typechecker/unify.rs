@@ -2417,6 +2417,7 @@ impl Checker {
                                     args.len(),
                                 ),
                                 span: None,
+                                origin: None,
                             });
                         }
                         // If this is a type alias and now fully applied, unfold.
