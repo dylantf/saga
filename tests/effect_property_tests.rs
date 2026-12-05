@@ -9029,9 +9029,33 @@ fn origin_text(origin: &saga::typechecker::DiagnosticOrigin) -> &str {
 }
 
 #[test]
+fn case_on_an_imported_type_is_checked_for_exhaustiveness() {
+    let lib = "module Shapes\n\npub type Shape = Circle Int | Square Int | Dot\n";
+    for (import, name) in [
+        ("import Shapes", "Shapes.Circle"),
+        ("import Shapes (Shape, Circle)", "Circle"),
+    ] {
+        let main_src = format!(
+            "module Main\n\n{import}\n\npub fun area : Shapes.Shape -> Int\narea s = case s {{\n  {name} r -> r * r\n}}\n"
+        );
+        let d = cross_module_diagnostic(
+            "imported_type_exhaustiveness",
+            &[("lib/Shapes.saga", lib)],
+            &main_src,
+        );
+        assert!(
+            d.message.contains("non-exhaustive") && d.message.contains("Square(_), Dot"),
+            "[{import}] got: {}",
+            d.message
+        );
+    }
+}
+
+#[test]
 fn type_error_in_imported_module_is_located_in_that_module() {
     let lib = "module Lib\n\npub fun broken : Int -> String\nbroken n = n + 1\n";
-    let main_src = "module Main\n\nimport Lib\n\npub fun result : Unit -> String\nresult () = Lib.broken 1\n";
+    let main_src =
+        "module Main\n\nimport Lib\n\npub fun result : Unit -> String\nresult () = Lib.broken 1\n";
     let d = cross_module_diagnostic("imported_type_error", &[("lib/Lib.saga", lib)], main_src);
     let origin = d.origin.as_deref().expect("origin");
     assert_eq!(origin.kind, "type");

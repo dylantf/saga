@@ -858,7 +858,7 @@ impl Checker {
                         }
                         if !variants.is_empty() {
                             self.adt_variants
-                                .entry(surface.to_string())
+                                .entry(type_origin(name))
                                 .or_insert(variants);
                         }
                     }
@@ -1108,8 +1108,14 @@ impl Checker {
                     variants.push((canonical, ctor_arity(&scheme.ty)));
                 }
             }
-            if !self.adt_variants.contains_key(type_name) && !variants.is_empty() {
-                self.adt_variants.insert(type_name.clone(), variants);
+            // Keyed by canonical type name, as `Type::Con` names are: the
+            // exhaustiveness checker looks variants up by the scrutinee's type.
+            let type_canonical = type_origins
+                .get(type_name)
+                .cloned()
+                .unwrap_or_else(|| super::canonical_join(module_name, type_name));
+            if !variants.is_empty() {
+                self.adt_variants.entry(type_canonical).or_insert(variants);
             }
         }
 

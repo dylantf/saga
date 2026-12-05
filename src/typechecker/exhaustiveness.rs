@@ -167,7 +167,7 @@ fn simplify_anon_record_pat(
             .iter()
             .map(|(f, _)| f.as_str())
             .collect::<Vec<_>>()
-            .join("_")
+            .join(",")
     );
     let sub_pats: Vec<SPat> = all_fields
         .iter()
@@ -461,10 +461,39 @@ pub(crate) fn format_witness(witness: &[SPat]) -> String {
 fn format_spat(pat: &SPat) -> String {
     match pat {
         SPat::Wildcard => "_".into(),
-        SPat::Constructor(name, args) if args.is_empty() => name.clone(),
+        // Tuples, records and lists in the syntax they are written in.
+        SPat::Constructor(name, args) if name.starts_with("__anon_record_") => {
+            let fields = name["__anon_record_".len()..].split(',');
+            let inner: Vec<String> = fields
+                .zip(args)
+                .map(|(field, arg)| format!("{}: {}", field, format_spat(arg)))
+                .collect();
+            format!("{{ {} }}", inner.join(", "))
+        }
+        SPat::Constructor(name, args) if name == "__tuple" => {
+            let inner: Vec<String> = args.iter().map(format_spat).collect();
+            format!("({})", inner.join(", "))
+        }
+        SPat::Constructor(name, args)
+            if args.is_empty() && name == super::canonicalize_constructor_name("Nil") =>
+        {
+            "[]".into()
+        }
+        SPat::Constructor(name, args)
+            if args.len() == 2 && name == super::canonicalize_constructor_name("Cons") =>
+        {
+            format!("{} :: {}", format_spat(&args[0]), format_spat(&args[1]))
+        }
+        // Constructors by the name they are written with, not their
+        // module-qualified identity (`Nothing`, not `Std.Maybe.Nothing`).
         SPat::Constructor(name, args) => {
-            let args_str: Vec<String> = args.iter().map(format_spat).collect();
-            format!("{}({})", name, args_str.join(", "))
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            if args.is_empty() {
+                bare.to_string()
+            } else {
+                let args_str: Vec<String> = args.iter().map(format_spat).collect();
+                format!("{}({})", bare, args_str.join(", "))
+            }
         }
         SPat::Literal(lit) => match lit {
             Lit::Int(s, _) => s.clone(),

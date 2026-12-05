@@ -1840,8 +1840,8 @@ impl Checker {
                     pattern,
                     annotation,
                     value,
+                    assert,
                     span,
-                    ..
                 } => {
                     let sites = self.static_handler_sites(value);
                     let saved_alias_sites = std::mem::replace(&mut self.handler_alias_sites, sites);
@@ -1905,7 +1905,11 @@ impl Checker {
                         if let Err(e) = self.bind_pattern(pattern, &ty) {
                             errors.push(e);
                         }
-                        if let Err(e) = self.check_let_pattern_irrefutable(pattern, &ty) {
+                        // `let assert` is the refutable form: it crashes when
+                        // the pattern doesn't match.
+                        if !*assert
+                            && let Err(e) = self.check_let_pattern_irrefutable(pattern, &ty)
+                        {
                             errors.push(e);
                         }
                     }
