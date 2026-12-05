@@ -12,9 +12,10 @@
 //!
 //! - `stdlib/<Module>`: every builtin `Std.*` module, compiled together as
 //!   the stdlib cache build does (`ensure_stdlib_cache` in `cli/build.rs`).
-//! - `examples/.../<file>.saga`: every single-file program directly inside
-//!   one of `SCRIPT_DIRS` (the examples, and the programs written to pin the
-//!   optimizer's fast paths), each compiled as a script (`build_script`).
+//! - `<dir>/<file>.saga`: every single-file program directly inside one of
+//!   `SCRIPT_DIRS` (the examples, the programs written to pin the
+//!   optimizer's fast paths, and the standalone regression cases), each
+//!   compiled as a script (`build_script`).
 //! - `fixtures/modules/<Module>`: the multi-module project the module
 //!   integration tests use, each module typechecked by name and emitted as a
 //!   project build emits a library module.
@@ -47,6 +48,7 @@ const SCRIPT_DIRS: &[&str] = &[
     "examples/optimization/selective-uniform",
     "examples/optimization/static-tail-resume",
     "examples/optimization/trait-method-specialization",
+    "tests/regressions/standalone",
 ];
 
 fn repo_path(rel: &str) -> PathBuf {

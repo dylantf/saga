@@ -1,0 +1,3 @@
+with ok:    Ok 0
+default ok: Ok 0
+run ok:     Ok 0
