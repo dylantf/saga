@@ -8896,3 +8896,183 @@ result () = {
 "#;
     check_result_string("awaiting_a_failed_async_task", src, "async task failed: boom");
 }
+
+// ---------------------------------------------------------------------------
+// A function-clause guard may call any pure function. Erlang allows only
+// BIFs in a guard, so such a guard is tested in the clause's body, which
+// falls through to the next clause when it is false. It used to be emitted
+// as an Erlang guard (and its callee was never resolved), failing in erlc.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn clause_guards_may_call_user_functions() {
+    let src = r#"module Main
+
+fun is_big : Int -> Bool
+is_big n = n > 10
+
+fun both_big : Int -> Int -> Bool
+both_big a b = is_big a && is_big b
+
+fun pair : Int -> Int -> String
+pair a b when both_big a b = "both"
+pair a _ when a > 100 = "first huge"
+pair a _ when is_big a = "first"
+pair _ b when List.any is_big [b] = "second"
+pair _ _ = "neither"
+
+pub fun result : Unit -> String
+result () = {
+  let local_sign n when is_big n = "+"
+  let local_sign _ = "-"
+  debug [pair 50 50, pair 500 1, pair 50 1, pair 1 50, pair 1 1] <> local_sign 20 <> local_sign 2
+}
+"#;
+    check_result_string(
+        "clause_guards_call_user_functions",
+        src,
+        r#"["both", "first huge", "first", "second", "neither"]+-"#,
+    );
+}
+
+#[test]
+fn effectful_function_clause_guards_may_call_user_functions() {
+    let src = r#"module Main
+
+effect Log {
+  fun log : String -> Unit
+}
+
+fun is_big : Int -> Bool
+is_big n = n > 10
+
+fun noisy : Int -> Int needs {Log}
+noisy n when is_big n = {
+  log! "big"
+  n * 2
+}
+noisy n = {
+  log! "small"
+  n
+}
+
+pub fun result : Unit -> Int
+result () = (noisy 50 + noisy 1) with { log _ = resume () }
+"#;
+    check_result_int("effectful_clause_guards_call_user_functions", src, 101);
+}
+
+#[test]
+fn clause_guards_may_call_imported_functions() {
+    let lib = r#"module Checks
+
+pub fun is_big : Int -> Bool
+is_big n = n > 10
+"#;
+    let main_src = r#"module Main
+
+import Checks
+import Checks (is_big)
+
+fun size : Int -> String
+size n when Checks.is_big n = "big"
+size n when is_big (n * 10) = "medium"
+size _ = "small"
+
+pub fun result : Unit -> String
+result () = size 50 <> " " <> size 5 <> " " <> size 0
+"#;
+    check_cross_module(
+        "clause_guards_call_imported_functions",
+        &[("lib/Checks.saga", lib)],
+        main_src,
+        "big medium small",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// An error in an imported module is reported where it is in that module
+// (`Diagnostic::origin`), not only at the `import` that loaded the module.
+// ---------------------------------------------------------------------------
+
+/// The first error from typechecking `main_src` in a project holding
+/// `modules`.
+fn cross_module_diagnostic(
+    fixture: &str,
+    modules: &[(&str, &str)],
+    main_src: &str,
+) -> saga::typechecker::Diagnostic {
+    let root = fresh_dir(&format!("{fixture}_root"));
+    std::fs::write(root.join("project.toml"), "[project]\nname=\"prop\"\n").unwrap();
+    for (rel, src) in modules {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, src).unwrap();
+    }
+    let mut checker = make_checker(root.clone());
+    let tokens = lexer::Lexer::new(main_src).lex().unwrap();
+    let mut program = parser::Parser::new(tokens).parse_program().unwrap();
+    saga::desugar::desugar_program(&mut program);
+    checker.set_current_module("Main".to_string());
+    let result = checker.check_program(&mut program);
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .errors()
+        .first()
+        .map(|d| (*d).clone())
+        .unwrap_or_else(|| panic!("[{fixture}] expected an error"))
+}
+
+fn origin_text(origin: &saga::typechecker::DiagnosticOrigin) -> &str {
+    let span = origin.span.expect("origin span");
+    &origin.source[span.start..span.end]
+}
+
+#[test]
+fn type_error_in_imported_module_is_located_in_that_module() {
+    let lib = "module Lib\n\npub fun broken : Int -> String\nbroken n = n + 1\n";
+    let main_src = "module Main\n\nimport Lib\n\npub fun result : Unit -> String\nresult () = Lib.broken 1\n";
+    let d = cross_module_diagnostic("imported_type_error", &[("lib/Lib.saga", lib)], main_src);
+    let origin = d.origin.as_deref().expect("origin");
+    assert_eq!(origin.kind, "type");
+    assert_eq!(origin.module, "Lib");
+    assert!(origin.path.as_ref().unwrap().ends_with("lib/Lib.saga"));
+    assert_eq!(origin_text(origin), "n + 1");
+    assert!(origin.via.is_empty());
+    // The diagnostic itself still points at the import, in the main file.
+    let span = d.span.expect("import span");
+    assert_eq!(&main_src[span.start..span.end], "import Lib");
+}
+
+#[test]
+fn error_two_imports_deep_names_the_module_it_came_through() {
+    let b = "module B\n\npub fun b : Int -> String\nb n = n + 1\n";
+    let a = "module A\n\nimport B\n\npub fun a : Int -> String\na n = B.b n\n";
+    let main_src = "module Main\n\nimport A\n\npub fun result : Unit -> String\nresult () = A.a 1\n";
+    let d = cross_module_diagnostic(
+        "nested_imported_type_error",
+        &[("lib/A.saga", a), ("lib/deep/B.saga", b)],
+        main_src,
+    );
+    let origin = d.origin.as_deref().expect("origin");
+    assert_eq!(origin.module, "B");
+    assert_eq!(origin.via, vec!["A".to_string()]);
+    assert_eq!(origin_text(origin), "n + 1");
+}
+
+#[test]
+fn parse_error_in_imported_module_is_located_in_that_module() {
+    let b = "module B\n\npub fun b : Int -> Int\nb n = (n + ]\n";
+    let a = "module A\n\nimport B\n\npub fun a : Int -> Int\na n = B.b n\n";
+    let main_src = "module Main\n\nimport A\n\npub fun result : Unit -> Int\nresult () = A.a 1\n";
+    let d = cross_module_diagnostic(
+        "nested_imported_parse_error",
+        &[("lib/A.saga", a), ("lib/deep/B.saga", b)],
+        main_src,
+    );
+    let origin = d.origin.as_deref().expect("origin");
+    assert_eq!(origin.kind, "parse");
+    assert_eq!(origin.module, "B");
+    assert_eq!(origin.via, vec!["A".to_string()]);
+    assert_eq!(origin_text(origin), "]");
+}

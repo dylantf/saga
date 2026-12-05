@@ -1,5 +1,6 @@
 use crate::ast::{Pat, Stmt};
-use crate::codegen::cerl::{CArm, CExpr, CLit, CPat};
+use super::ClauseGuard;
+use crate::codegen::cerl::{CExpr, CLit, CPat};
 use crate::codegen::lower::util::*;
 use crate::codegen::lower::*;
 use std::collections::HashMap;
@@ -149,7 +150,7 @@ impl<'a> Lowerer<'a> {
                                 .collect(),
                         )
                     };
-                    let arms: Vec<CArm> = clauses
+                    let arms: Vec<(CPat, Option<ClauseGuard>, CExpr)> = clauses
                         .iter()
                         .map(|(params, guard, body)| {
                             let pat = if base_arity == 1 {
@@ -164,15 +165,12 @@ impl<'a> Lowerer<'a> {
                                         .collect(),
                                 )
                             };
-                            let guard_ce = guard.as_ref().map(|g| self.lower_guard(g));
+                            let guard_ce = guard.as_ref().map(|g| self.lower_clause_guard(g));
                             let body_ce = self.lower_fun_body(body, effect_return_k.clone());
-                            CArm {
-                                pat,
-                                guard: guard_ce,
-                                body: body_ce,
-                            }
+                            (pat, guard_ce, body_ce)
                         })
                         .collect();
+                    let case_ce = self.lower_clause_case(scrutinee, arms);
                     CExpr::Fun(
                         {
                             let mut params = param_names[..base_arity].to_vec();
@@ -182,7 +180,7 @@ impl<'a> Lowerer<'a> {
                             }
                             params
                         },
-                        Box::new(CExpr::Case(Box::new(scrutinee), arms)),
+                        Box::new(case_ce),
                     )
                 };
                 self.current_evidence = saved_evidence;

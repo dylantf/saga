@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{header::ModuleHeader, scan::ModuleMap};
+use crate::typechecker::Diagnostic;
 
 /// Explicit module dependency graph built from import declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -235,13 +236,13 @@ pub fn import_modules_for_program(program: &[crate::ast::Decl]) -> Vec<String> {
 }
 
 pub fn build_module_graph(module_map: &ModuleMap) -> Result<ModuleGraph, String> {
-    build_module_graph_with_sources(module_map, &HashMap::new())
+    build_module_graph_with_sources(module_map, &HashMap::new()).map_err(|e| e.message)
 }
 
 pub fn build_module_graph_with_sources(
     module_map: &ModuleMap,
     source_overlay: &HashMap<std::path::PathBuf, String>,
-) -> Result<ModuleGraph, String> {
+) -> Result<ModuleGraph, Diagnostic> {
     let mut adjacency = HashMap::new();
     for (module_name, path) in module_map {
         adjacency.insert(
@@ -256,7 +257,7 @@ pub fn build_reachable_module_graph_with_sources(
     module_map: &ModuleMap,
     root_module: &str,
     source_overlay: &HashMap<std::path::PathBuf, String>,
-) -> Result<ModuleGraph, String> {
+) -> Result<ModuleGraph, Diagnostic> {
     let mut adjacency = HashMap::new();
     let mut stack = vec![root_module.to_string()];
     let mut seen = HashSet::new();
@@ -283,19 +284,26 @@ fn module_dependencies_from_file(
     module_name: &str,
     path: &std::path::Path,
     source_overlay: &HashMap<std::path::PathBuf, String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Diagnostic> {
     let source = source_overlay
         .get(path)
         .cloned()
         .map(Ok)
         .unwrap_or_else(|| std::fs::read_to_string(path))
-        .map_err(|e| format!("cannot read module '{}': {}", module_name, e))?;
-    let tokens = crate::lexer::Lexer::new(&source)
-        .lex()
-        .map_err(|e| format!("lex error in module '{}': {}", module_name, e.message))?;
+        .map_err(|e| Diagnostic::error(format!("cannot read module '{}': {}", module_name, e)))?;
+    let in_module = |kind: &str, inner: Diagnostic| {
+        Diagnostic::imported_module_error(kind, module_name, Some(path), &source, inner)
+    };
+    let tokens = crate::lexer::Lexer::new(&source).lex().map_err(|e| {
+        let span = crate::token::Span {
+            start: e.pos,
+            end: e.pos + 1,
+        };
+        in_module("lex", Diagnostic::error_at(span, e.message))
+    })?;
     let program = crate::parser::Parser::new(tokens)
         .parse_program()
-        .map_err(|e| format!("parse error in module '{}': {}", module_name, e.message))?;
+        .map_err(|e| in_module("parse", Diagnostic::error_at(e.span, e.message)))?;
     Ok(import_modules_for_program(&program))
 }
 

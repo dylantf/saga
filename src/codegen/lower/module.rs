@@ -8,6 +8,7 @@ use crate::codegen::runtime_shape::{CallableAbi, EvidenceAbi};
 
 use super::init::{PendingAnnotation, extract_external};
 use super::pats::lower_params;
+use super::exprs::ClauseGuard;
 use super::util::{self, cerl_call, core_var};
 use super::{EvidenceFrame, FunInfo, GeneratedHelperVariant, HoistedDictMethod, Lowerer};
 
@@ -672,7 +673,7 @@ impl<'a> Lowerer<'a> {
                     arg_vars.push("_ReturnK".to_string());
                 }
 
-                let arms: Vec<CArm> = clauses
+                let arms: Vec<(CPat, Option<ClauseGuard>, CExpr)> = clauses
                     .iter()
                     .map(|(params, guard, body)| {
                         let mut saved_handler_vars = Vec::new();
@@ -704,14 +705,10 @@ impl<'a> Lowerer<'a> {
                                     .collect(),
                             )
                         };
-                        let guard_ce = guard.as_deref().map(|g| self.lower_guard(g));
+                        let guard_ce = guard.as_deref().map(|g| self.lower_clause_guard(g));
                         let body_ce = self.lower_tail(body, effect_return_k.clone());
                         self.restore_dynamic_handler_pattern_vars(saved_handler_vars);
-                        CArm {
-                            pat,
-                            guard: guard_ce,
-                            body: body_ce,
-                        }
+                        (pat, guard_ce, body_ce)
                     })
                     .collect();
 
@@ -729,7 +726,7 @@ impl<'a> Lowerer<'a> {
                             .collect(),
                     )
                 };
-                let case_ce = CExpr::Case(Box::new(scrut_ce), arms);
+                let case_ce = self.lower_clause_case(scrut_ce, arms);
                 CExpr::Fun(arg_vars, Box::new(case_ce))
             };
 

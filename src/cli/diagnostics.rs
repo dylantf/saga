@@ -66,9 +66,55 @@ pub fn print_diagnostic(
 }
 
 pub fn print_tc_diagnostic(source: &str, source_path: &str, d: &typechecker::Diagnostic) {
+    if let Some(origin) = &d.origin {
+        print_imported_diagnostic(source, source_path, d, origin);
+        return;
+    }
     let label = match d.severity {
         typechecker::Severity::Error => &color::red("Type error"),
         typechecker::Severity::Warning => &color::yellow("Warning"),
     };
     print_diagnostic(source, source_path, label, d.span, &d.message);
+}
+
+/// An error in an imported module: shown where it is in that module, then
+/// the import (in `source_path`) that loaded the module.
+fn print_imported_diagnostic(
+    source: &str,
+    source_path: &str,
+    d: &typechecker::Diagnostic,
+    origin: &typechecker::DiagnosticOrigin,
+) {
+    let mut kind = origin.kind.clone();
+    if let Some(first) = kind.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    let label = color::red(&format!("{kind} error"));
+    let path = match &origin.path {
+        Some(path) => display_path(path),
+        None => origin.module.clone(),
+    };
+    print_diagnostic(&origin.source, &path, &label, origin.span, &origin.message);
+    if let Some(span) = d.span {
+        let (line, col) = byte_offset_to_line_col(source, span.start);
+        let through = if origin.via.is_empty() {
+            String::new()
+        } else {
+            format!(" through {}", origin.via.join(" -> "))
+        };
+        eprintln!(
+            "  (in module {}, imported{} at {}:{}:{})",
+            origin.module, through, source_path, line, col
+        );
+    }
+}
+
+/// `path` relative to the working directory when it is inside it.
+fn display_path(path: &std::path::Path) -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| path.strip_prefix(cwd).ok())
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }

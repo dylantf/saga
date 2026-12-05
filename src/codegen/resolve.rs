@@ -522,10 +522,19 @@ fn resolve_decl(
     front_resolution: &FrontResolutionResult,
 ) {
     match decl {
-        Decl::FunBinding { params, body, .. } => {
-            // Function parameters shadow module-level names within the body
+        Decl::FunBinding {
+            params,
+            guard,
+            body,
+            ..
+        } => {
+            // Function parameters shadow module-level names within the
+            // guard and the body
             let param_vars = collect_pats_vars(params);
             scope.push(param_vars);
+            if let Some(guard) = guard {
+                resolve_expr(guard, scope, map, front_resolution);
+            }
             resolve_expr(body, scope, map, front_resolution);
             scope.pop();
         }
@@ -654,7 +663,11 @@ fn resolve_expr(
                         scope.bind_vars(collect_pat_vars(pattern));
                     }
                     Stmt::LetFun {
-                        name, params, body, ..
+                        name,
+                        params,
+                        guard,
+                        body,
+                        ..
                     } => {
                         // LetFun defines a local *function*, not a variable.
                         // It resolves as LocalFun (for FunRef codegen) and shadows
@@ -673,9 +686,12 @@ fn resolve_expr(
                                 },
                             },
                         );
-                        // Params shadow within the body
+                        // Params shadow within the guard and the body
                         let param_vars = collect_pats_vars(params);
                         scope.push(param_vars);
+                        if let Some(guard) = guard {
+                            resolve_expr(guard, scope, map, front_resolution);
+                        }
                         resolve_expr(body, scope, map, front_resolution);
                         scope.pop();
                     }

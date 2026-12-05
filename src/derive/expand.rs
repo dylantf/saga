@@ -97,6 +97,7 @@ pub fn expand_derives(program: &mut Vec<Decl>, imported: &ImportedDecls) -> Vec<
                             severity: Severity::Error,
                             message: format!("cannot derive `{trait_name}` with type arguments"),
                             span: Some(spec.span),
+                            origin: None,
                         });
                         continue;
                     }
@@ -106,6 +107,7 @@ pub fn expand_derives(program: &mut Vec<Decl>, imported: &ImportedDecls) -> Vec<
                             severity: Severity::Error,
                             message: format!("cannot derive `{trait_name}` for type `{name}`"),
                             span: Some(*span),
+                            origin: None,
                         }),
                     }
                 }
@@ -126,6 +128,7 @@ pub fn expand_derives(program: &mut Vec<Decl>, imported: &ImportedDecls) -> Vec<
                             severity: Severity::Error,
                             message: format!("cannot derive `{trait_name}` with type arguments"),
                             span: Some(spec.span),
+                            origin: None,
                         });
                         continue;
                     }
@@ -143,6 +146,7 @@ pub fn expand_derives(program: &mut Vec<Decl>, imported: &ImportedDecls) -> Vec<
                             severity: Severity::Error,
                             message: format!("cannot derive `{trait_name}` for record `{name}`"),
                             span: Some(*span),
+                            origin: None,
                         }),
                     }
                 }

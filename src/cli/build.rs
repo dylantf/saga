@@ -1377,12 +1377,13 @@ pub fn build_project_ext(
             .map(|cached| cached.as_ref())
             .or(fallback_result.as_ref())
             .expect("module result should be cached or recomputed");
+        let module_file = &source_files[module_name];
         for w in mod_result.warnings() {
-            eprintln!("Warning in module {}: {}", module_name, w);
+            print_tc_diagnostic(&module_file.source, &module_file.path, w);
         }
         if mod_result.has_errors() {
             for e in mod_result.errors() {
-                eprintln!("Type error in module {}: {}", module_name, e);
+                print_tc_diagnostic(&module_file.source, &module_file.path, e);
             }
             std::process::exit(1);
         }
