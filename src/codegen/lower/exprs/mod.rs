@@ -19,3 +19,5 @@ mod dispatch;
 mod handlers;
 mod return_k;
 mod values;
+
+pub(crate) use cases::ClauseGuard;

@@ -179,6 +179,97 @@ impl<'a> Lowerer<'a> {
         rest
     }
 
+    /// Lower a function clause's guard. A guard-safe one goes in the
+    /// clause's `when`; any other (a call to a user function, which Erlang
+    /// does not allow in a guard) is lowered as a value that the clause's
+    /// body tests (see `lower_clause_case`).
+    pub(crate) fn lower_clause_guard(&mut self, guard: &crate::ast::Expr) -> ClauseGuard {
+        if is_guard_safe(guard) {
+            ClauseGuard::Beam(self.lower_guard(guard))
+        } else {
+            ClauseGuard::Value(self.lower_expr(guard))
+        }
+    }
+
+    /// A function's clauses as one `case` over its arguments, `scrut` (a
+    /// variable, or `<A, B>` values for several). When every guard is a BEAM
+    /// guard the clauses become the arms as they are. Otherwise each clause
+    /// tries its pattern and guard and falls through to the clauses after it,
+    /// as `lower_case_expr_chain` does for `case` arms.
+    pub(crate) fn lower_clause_case(
+        &mut self,
+        scrut: CExpr,
+        clauses: Vec<(CPat, Option<ClauseGuard>, CExpr)>,
+    ) -> CExpr {
+        if !clauses
+            .iter()
+            .any(|(_, guard, _)| matches!(guard, Some(ClauseGuard::Value(_))))
+        {
+            let arms = clauses
+                .into_iter()
+                .map(|(pat, guard, body)| CArm {
+                    pat,
+                    guard: guard.map(ClauseGuard::into_expr),
+                    body,
+                })
+                .collect();
+            return CExpr::Case(Box::new(scrut), arms);
+        }
+
+        let any_pat = match &scrut {
+            CExpr::Values(args) => CPat::Values(vec![CPat::Wildcard; args.len()]),
+            _ => CPat::Wildcard,
+        };
+        let mut rest = self.case_clause_error_expr();
+        for (pat, guard, body) in clauses.into_iter().rev() {
+            let rest_var = self.fresh();
+            let rest_ref = CExpr::Apply(Box::new(CExpr::Var(rest_var.clone())), vec![]);
+            let (beam_guard, body) = match guard {
+                None => (None, body),
+                Some(ClauseGuard::Beam(guard)) => (Some(guard), body),
+                Some(ClauseGuard::Value(guard)) => (
+                    None,
+                    CExpr::Case(
+                        Box::new(guard),
+                        vec![
+                            CArm {
+                                pat: CPat::Lit(CLit::Atom("true".to_string())),
+                                guard: None,
+                                body,
+                            },
+                            CArm {
+                                pat: CPat::Wildcard,
+                                guard: None,
+                                body: rest_ref.clone(),
+                            },
+                        ],
+                    ),
+                ),
+            };
+            let current = CExpr::Case(
+                Box::new(scrut.clone()),
+                vec![
+                    CArm {
+                        pat,
+                        guard: beam_guard,
+                        body,
+                    },
+                    CArm {
+                        pat: any_pat.clone(),
+                        guard: None,
+                        body: rest_ref,
+                    },
+                ],
+            );
+            rest = CExpr::Let(
+                rest_var,
+                Box::new(CExpr::Fun(vec![], Box::new(rest))),
+                Box::new(current),
+            );
+        }
+        rest
+    }
+
     pub(crate) fn case_clause_error_expr(&self) -> CExpr {
         CExpr::Call(
             "erlang".to_string(),
@@ -200,6 +291,22 @@ impl<'a> Lowerer<'a> {
                 Box::new(body),
             ),
             _ => unreachable!("only catchall patterns should be rebound directly"),
+        }
+    }
+}
+
+/// A function clause's guard, lowered by `lower_clause_guard`.
+pub(crate) enum ClauseGuard {
+    /// A BEAM guard expression, for the clause's `when`.
+    Beam(CExpr),
+    /// An ordinary expression the clause's body tests.
+    Value(CExpr),
+}
+
+impl ClauseGuard {
+    fn into_expr(self) -> CExpr {
+        match self {
+            ClauseGuard::Beam(expr) | ClauseGuard::Value(expr) => expr,
         }
     }
 }

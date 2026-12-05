@@ -8896,3 +8896,96 @@ result () = {
 "#;
     check_result_string("awaiting_a_failed_async_task", src, "async task failed: boom");
 }
+
+// ---------------------------------------------------------------------------
+// A function-clause guard may call any pure function. Erlang allows only
+// BIFs in a guard, so such a guard is tested in the clause's body, which
+// falls through to the next clause when it is false. It used to be emitted
+// as an Erlang guard (and its callee was never resolved), failing in erlc.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn clause_guards_may_call_user_functions() {
+    let src = r#"module Main
+
+fun is_big : Int -> Bool
+is_big n = n > 10
+
+fun both_big : Int -> Int -> Bool
+both_big a b = is_big a && is_big b
+
+fun pair : Int -> Int -> String
+pair a b when both_big a b = "both"
+pair a _ when a > 100 = "first huge"
+pair a _ when is_big a = "first"
+pair _ b when List.any is_big [b] = "second"
+pair _ _ = "neither"
+
+pub fun result : Unit -> String
+result () = {
+  let local_sign n when is_big n = "+"
+  let local_sign _ = "-"
+  debug [pair 50 50, pair 500 1, pair 50 1, pair 1 50, pair 1 1] <> local_sign 20 <> local_sign 2
+}
+"#;
+    check_result_string(
+        "clause_guards_call_user_functions",
+        src,
+        r#"["both", "first huge", "first", "second", "neither"]+-"#,
+    );
+}
+
+#[test]
+fn effectful_function_clause_guards_may_call_user_functions() {
+    let src = r#"module Main
+
+effect Log {
+  fun log : String -> Unit
+}
+
+fun is_big : Int -> Bool
+is_big n = n > 10
+
+fun noisy : Int -> Int needs {Log}
+noisy n when is_big n = {
+  log! "big"
+  n * 2
+}
+noisy n = {
+  log! "small"
+  n
+}
+
+pub fun result : Unit -> Int
+result () = (noisy 50 + noisy 1) with { log _ = resume () }
+"#;
+    check_result_int("effectful_clause_guards_call_user_functions", src, 101);
+}
+
+#[test]
+fn clause_guards_may_call_imported_functions() {
+    let lib = r#"module Checks
+
+pub fun is_big : Int -> Bool
+is_big n = n > 10
+"#;
+    let main_src = r#"module Main
+
+import Checks
+import Checks (is_big)
+
+fun size : Int -> String
+size n when Checks.is_big n = "big"
+size n when is_big (n * 10) = "medium"
+size _ = "small"
+
+pub fun result : Unit -> String
+result () = size 50 <> " " <> size 5 <> " " <> size 0
+"#;
+    check_cross_module(
+        "clause_guards_call_imported_functions",
+        &[("lib/Checks.saga", lib)],
+        main_src,
+        "big medium small",
+    );
+}
