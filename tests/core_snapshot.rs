@@ -44,7 +44,6 @@ Generated. Regenerate with `SAGA_SNAPSHOT_BLESS=1 cargo test --test core_snapsho
 /// Directories of single-file programs, relative to the repository.
 const SCRIPT_DIRS: &[&str] = &[
     "examples",
-    "examples/bugs",
     "examples/optimization/selective-uniform",
     "examples/optimization/static-tail-resume",
     "examples/optimization/trait-method-specialization",

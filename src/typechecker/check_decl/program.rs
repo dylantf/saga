@@ -505,6 +505,13 @@ impl Checker {
         let fun_vars = timed_typecheck_phase(module.as_deref(), "pre_bind_functions", || {
             self.pre_bind_functions(program, &annotations)
         });
+        self.top_level_lets = program
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Let { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         if let Err(errors) = timed_typecheck_phase(module.as_deref(), "register_all_impls", || {
             self.register_all_impls(program)
         }) {

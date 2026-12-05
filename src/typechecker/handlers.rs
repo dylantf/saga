@@ -414,6 +414,11 @@ impl Checker {
                     .collect()
             })
             .unwrap_or_default();
+        if let ast::Handler::Named(named) = handler
+            && named_handler_info.is_none()
+        {
+            self.check_named_handler_is_not_a_function(named)?;
+        }
         let explicitly_handled: Vec<EffectEntry> = match handler {
             ast::Handler::Named(named) => {
                 if let Some(info) = &named_handler_info {
@@ -1001,6 +1006,44 @@ impl Checker {
                 leftover.join(", ")
             ),
         ));
+    }
+
+    /// `with` installs a handler that already exists: a handler declaration,
+    /// or a variable holding a handler value (a `let`, a parameter). It does
+    /// not call anything, so a function that returns a handler, even one with
+    /// no parameters (`fun collect_log : Handler Log`), is not a handler
+    /// item: its result has to be bound first (`let h = collect_log`).
+    /// `named` is not a handler declaration; a top-level name that is not a
+    /// `let` is a function.
+    fn check_named_handler_is_not_a_function(
+        &self,
+        named: &ast::NamedHandlerRef,
+    ) -> Result<(), Diagnostic> {
+        let Some(super::ResolvedValue::Global { lookup_name }) =
+            self.resolution.handler_ref(named.id)
+        else {
+            return Ok(());
+        };
+        if self.top_level_lets.contains(lookup_name) {
+            return Ok(());
+        }
+        let Some(scheme) = self.env.get(lookup_name) else {
+            return Ok(());
+        };
+        let name = &named.name;
+        let call = if matches!(scheme.ty, Type::Fun(..)) {
+            format!("{name} ...")
+        } else {
+            name.clone()
+        };
+        Err(Diagnostic::error_at(
+            named.span,
+            format!(
+                "`{name}` is a function, not a handler: `with` installs a handler that already \
+                 exists and does not call anything. Call it first and bind the result \
+                 (`let h = {call}`), then use `with h`"
+            ),
+        ))
     }
 
     /// A handler used as a value, anywhere but as a `let`'s right-hand

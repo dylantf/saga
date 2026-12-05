@@ -61,7 +61,6 @@ examples/58-streams.saga f9f9685e7ebca958
 examples/60-type-aliases.saga b00aa4deddf682c3
 examples/61-effect-polymorphic-traits.saga fe11fb7d67f8b69e
 examples/62-record-builders.saga 8353cf9f5d11f4ed
-examples/bugs/nullary-handler-fn.saga panic
 examples/optimization/selective-uniform/01-pure-direct.saga 63f2595eabae8b3d
 examples/optimization/selective-uniform/02-recursive-if.saga cdbc40f41d0b01c5
 examples/optimization/selective-uniform/03-pure-val.saga rejected

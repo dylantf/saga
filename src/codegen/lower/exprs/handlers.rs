@@ -187,6 +187,9 @@ impl<'a> Lowerer<'a> {
     pub(crate) fn is_handler_value(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::HandlerExpr { .. } => true,
+            // A name bound to a handler, or any other name whose value is
+            // one: a parameter, or a function with no parameters that
+            // returns one (`let h = collect_log` calls it).
             ExprKind::Var { name } => {
                 self.known_handler_binding_name(expr.id, name)
                     .is_some_and(|resolved_name| {
@@ -195,6 +198,7 @@ impl<'a> Lowerer<'a> {
                             || self.handle_dynamic_vars.contains_key(&resolved_name)
                             || self.handle_cond_vars.contains_key(&resolved_name)
                     })
+                    || self.dynamic_handler_info_from_expr(expr).is_some()
             }
             ExprKind::If {
                 then_branch,

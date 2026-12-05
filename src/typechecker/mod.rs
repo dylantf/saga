@@ -90,6 +90,7 @@ impl Checker {
             effects: HashMap::new(),
             handlers: HashMap::new(),
             handler_funs: HashMap::new(),
+            top_level_lets: std::collections::HashSet::new(),
             let_binding_handlers: HashMap::new(),
             resume_type: None,
             resume_return_type: None,

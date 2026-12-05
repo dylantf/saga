@@ -9398,3 +9398,71 @@ main () = {
     )
     .unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// `with` installs a handler that already exists (a declaration, or a variable
+// holding a handler value). A function that returns one is not a handler,
+// even with no parameters: `with` does not call it.
+// ---------------------------------------------------------------------------
+
+const ASK_HANDLER_FUNCTIONS: &str = "effect Ask {
+  fun ask : Unit -> Int
+}
+
+fun seven : Handler Ask
+seven = handler for Ask {
+  ask () = resume 7
+}
+
+fun answer : Int -> Handler Ask
+answer n = handler for Ask {
+  ask () = resume n
+}
+";
+
+#[test]
+fn with_rejects_a_function_with_no_parameters_that_returns_a_handler() {
+    let message = check(&format!(
+        "{ASK_HANDLER_FUNCTIONS}\nfun go : Unit -> Int\ngo () = ask! () with seven\n"
+    ))
+    .err()
+    .expect("expected a type error")
+    .message;
+    assert!(
+        message.contains("`seven` is a function, not a handler")
+            && message.contains("`let h = seven`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn with_rejects_a_function_that_returns_a_handler() {
+    let message = check(&format!(
+        "{ASK_HANDLER_FUNCTIONS}\nfun go : Unit -> Int\ngo () = ask! () with answer\n"
+    ))
+    .err()
+    .expect("expected a type error")
+    .message;
+    assert!(
+        message.contains("`answer` is a function, not a handler")
+            && message.contains("`let h = answer ...`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn with_accepts_handler_values_bound_from_handler_functions() {
+    check(&format!(
+        "{ASK_HANDLER_FUNCTIONS}
+let top = seven
+
+fun go : Handler Ask -> Int
+go param = {{
+  let local = seven
+  let made = answer 3
+  (ask! () with local) + (ask! () with made) + (ask! () with param) + (ask! () with top)
+}}
+"
+    ))
+    .unwrap();
+}
