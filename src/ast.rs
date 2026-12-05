@@ -348,15 +348,6 @@ pub enum Decl {
         span: Span,
     },
 
-    Let {
-        id: NodeId,
-        name: String,
-        name_span: Span,
-        annotation: Option<TypeExpr>,
-        value: Expr,
-        span: Span,
-    },
-
     /// `type Option a { Some(a), None }`
     TypeDef {
         id: NodeId,

@@ -43,14 +43,6 @@ pub(super) fn add_decl_type_symbols(
             }
             add_expr_type_symbols(index, uri, line_index, source, body, check);
         }
-        ast::Decl::Let {
-            annotation, value, ..
-        } => {
-            if let Some(annotation) = annotation {
-                add_type_expr_symbols(index, uri, line_index, source, annotation, check);
-            }
-            add_expr_type_symbols(index, uri, line_index, source, value, check);
-        }
         ast::Decl::TypeDef {
             name,
             name_span,

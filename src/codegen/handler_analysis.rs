@@ -47,7 +47,6 @@ fn visit_decl(decl: &Decl, out: &mut HandlerAnalysis) {
                 visit_expr_for_arms(guard, out);
             }
         }
-        Decl::Let { value, .. } => visit_expr_for_arms(value, out),
         Decl::HandlerDef { body, .. } => visit_handler_body(body, out),
         Decl::DictConstructor { methods, .. } => {
             for method in methods {

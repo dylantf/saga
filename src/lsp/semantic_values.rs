@@ -65,7 +65,6 @@ impl LocalBindingDefinitionCollector {
                     self.collect_expr(guard);
                 }
             }
-            ast::Decl::Let { value, .. } => self.collect_expr(value),
             ast::Decl::HandlerDef { body, .. } => self.collect_handler_body(body),
             ast::Decl::ImplDef { methods, .. } => {
                 for method in methods {
@@ -392,7 +391,6 @@ fn collect_decl_value_definition_nodes(decl: &ast::Decl, out: &mut HashSet<ast::
     match decl {
         ast::Decl::FunSignature { id, .. }
         | ast::Decl::FunBinding { id, .. }
-        | ast::Decl::Let { id, .. }
         | ast::Decl::HandlerDef { id, .. }
         | ast::Decl::DictConstructor { id, .. } => {
             out.insert(*id);
@@ -415,7 +413,6 @@ fn collect_decl_value_definition_nodes(decl: &ast::Decl, out: &mut HashSet<ast::
             }
             collect_expr_value_definition_nodes(body, out);
         }
-        ast::Decl::Let { value, .. } => collect_expr_value_definition_nodes(value, out),
         ast::Decl::HandlerDef { body, .. } => {
             collect_handler_body_value_definition_nodes(body, out);
         }

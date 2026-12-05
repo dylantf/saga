@@ -38,11 +38,6 @@ pub(super) fn collect_document_symbols(
                     span_to_range(span, line_index, source),
                 ))
             }
-            ast::Decl::Let { name, span, .. } => Some((
-                name.clone(),
-                SymbolKind::VARIABLE,
-                span_to_range(span, line_index, source),
-            )),
             ast::Decl::TypeDef { name, span, .. } => Some((
                 name.clone(),
                 SymbolKind::ENUM,

@@ -143,22 +143,6 @@ fn normalize_decl(d: &mut Decl) {
             }
             normalize_expr(body);
         }
-        Decl::Let {
-            id,
-            name_span,
-            annotation,
-            value,
-            span,
-            ..
-        } => {
-            *id = NID;
-            *name_span = S;
-            *span = S;
-            if let Some(te) = annotation {
-                normalize_type_expr(te);
-            }
-            normalize_expr(value);
-        }
         Decl::TypeDef {
             id,
             name_span,
@@ -978,23 +962,6 @@ fn long_application_with_list_breaks_after_equals_first() {
     assert_eq!(try_parse_normalized(src), try_parse_normalized(&formatted));
 }
 
-// --- Let bindings (declarations) ---
-
-#[test]
-fn let_decl_short_stays_on_one_line() {
-    assert_eq!(fmt80("let x = 42"), "let x = 42\n");
-}
-
-#[test]
-fn let_decl_long_breaks_after_eq() {
-    let src = "let some_very_long_name = some_very_long_expression_that_is_way_too_wide";
-    let result = fmt(src, 50);
-    assert_eq!(
-        result,
-        "let some_very_long_name =\n  some_very_long_expression_that_is_way_too_wide\n"
-    );
-}
-
 // --- Let statements (inside blocks) ---
 
 #[test]
@@ -1103,48 +1070,48 @@ fn block_with_multiple_stmts() {
 #[test]
 fn trailing_comment_preserved() {
     assert_eq!(
-        fmt80("let x = 42 # the answer"),
-        "let x = 42 # the answer\n"
+        fmt80("x () = 42 # the answer"),
+        "x () = 42 # the answer\n"
     );
 }
 
 #[test]
 fn leading_comment_preserved() {
     assert_eq!(
-        fmt80("# a comment\nlet x = 42"),
-        "# a comment\nlet x = 42\n"
+        fmt80("# a comment\nx () = 42"),
+        "# a comment\nx () = 42\n"
     );
 }
 
 #[test]
 fn list_comment_before_first_item_preserved() {
     assert_eq!(
-        fmt80("let xs = [\n  # before first\n  1\n]"),
-        "let xs = [\n  # before first\n  1,\n]\n"
+        fmt80("xs () = [\n  # before first\n  1\n]"),
+        "xs () = [\n  # before first\n  1,\n]\n"
     );
 }
 
 #[test]
 fn list_comment_between_items_preserved() {
     assert_eq!(
-        fmt80("let xs = [1,\n  # before second\n  2]"),
-        "let xs = [\n  1,\n  # before second\n  2,\n]\n"
+        fmt80("xs () = [1,\n  # before second\n  2]"),
+        "xs () = [\n  1,\n  # before second\n  2,\n]\n"
     );
 }
 
 #[test]
 fn list_dangling_comment_before_close_preserved() {
     assert_eq!(
-        fmt80("let xs = [\n  # empty\n]"),
-        "let xs = [\n  # empty\n]\n"
+        fmt80("xs () = [\n  # empty\n]"),
+        "xs () = [\n  # empty\n]\n"
     );
 }
 
 #[test]
 fn list_trailing_comments_on_elements_and_commas_preserved() {
     assert_eq!(
-        fmt80("let xs = [1, # one\n  2 # two\n]"),
-        "let xs = [\n  1, # one\n  2, # two\n]\n"
+        fmt80("xs () = [1, # one\n  2 # two\n]"),
+        "xs () = [\n  1, # one\n  2, # two\n]\n"
     );
 }
 
@@ -1604,21 +1571,21 @@ fn imports_already_sorted_unchanged() {
 
 #[test]
 fn multiple_blank_lines_collapsed_to_one() {
-    let src = "let x = 1\n\n\n\n\nlet y = 2";
-    assert_eq!(fmt80(src), "let x = 1\n\nlet y = 2\n");
+    let src = "x () = 1\n\n\n\n\ny () = 2";
+    assert_eq!(fmt80(src), "x () = 1\n\ny () = 2\n");
 }
 
 #[test]
 fn single_blank_line_preserved() {
-    let src = "let x = 1\n\nlet y = 2";
-    assert_eq!(fmt80(src), "let x = 1\n\nlet y = 2\n");
+    let src = "x () = 1\n\ny () = 2";
+    assert_eq!(fmt80(src), "x () = 1\n\ny () = 2\n");
 }
 
 // --- Triple-quoted / multiline strings ---
 
 #[test]
 fn multiline_string_preserved() {
-    let src = "let x = \"\"\"\n  hello\n  world\n  \"\"\"";
+    let src = "x () = \"\"\"\n  hello\n  world\n  \"\"\"";
     let result = fmt80(src);
     assert!(
         result.contains("\"\"\""),
@@ -1663,7 +1630,7 @@ fn multiline_string_in_function() {
 
 #[test]
 fn raw_string_preserved() {
-    let src = "let path = @\"C:\\Users\\dylan\"";
+    let src = "path () = @\"C:\\Users\\dylan\"";
     let result = fmt80(src);
     assert!(
         result.contains("@\""),
@@ -1681,7 +1648,7 @@ fn raw_string_preserved() {
 
 #[test]
 fn raw_multiline_string_preserved() {
-    let src = "let x = @\"\"\"\n  \\d+\n  \\s*\n  \"\"\"";
+    let src = "x () = @\"\"\"\n  \\d+\n  \\s*\n  \"\"\"";
     let result = fmt80(src);
     assert!(
         result.contains("@\"\"\""),
@@ -1699,7 +1666,7 @@ fn raw_multiline_string_preserved() {
 
 #[test]
 fn interpolated_string_preserved() {
-    let src = "let x = $\"hello {name}\"";
+    let src = "x () = $\"hello {name}\"";
     let result = fmt80(src);
     assert!(
         result.contains("$\""),
@@ -1713,7 +1680,7 @@ fn interpolated_string_preserved() {
 
 #[test]
 fn interpolated_multiline_string_preserved() {
-    let src = "let x = $\"\"\"\n  x = {show x}\n  y = {show y}\n  \"\"\"";
+    let src = "x () = $\"\"\"\n  x = {show x}\n  y = {show y}\n  \"\"\"";
     let result = fmt80(src);
     assert!(
         result.contains("$\"\"\""),
@@ -1736,7 +1703,7 @@ fn interpolated_multiline_string_preserved() {
 fn interpolated_string_expr_stays_flat_at_narrow_width() {
     // Even at narrow width, expressions inside interp holes must not break
     // (breaking would insert a literal newline in the string)
-    let src = "let x = $\"result: {some_long_function arg1 arg2}\"";
+    let src = "x () = $\"result: {some_long_function arg1 arg2}\"";
     let result = fmt(src, 20);
     assert!(
         result.contains("{some_long_function arg1 arg2}"),
@@ -1747,7 +1714,7 @@ fn interpolated_string_expr_stays_flat_at_narrow_width() {
 
 #[test]
 fn interpolated_string_binop_stays_flat() {
-    let src = "let x = $\"sum: {a + b + c}\"";
+    let src = "x () = $\"sum: {a + b + c}\"";
     let result = fmt(src, 20);
     assert!(
         result.contains("{a + b + c}"),
@@ -1758,7 +1725,7 @@ fn interpolated_string_binop_stays_flat() {
 
 #[test]
 fn interpolated_multiline_expr_stays_flat() {
-    let src = "let x = $\"\"\"\n  value: {some_function arg1 arg2}\n  \"\"\"";
+    let src = "x () = $\"\"\"\n  value: {some_function arg1 arg2}\n  \"\"\"";
     let result = fmt(src, 20);
     assert!(
         result.contains("{some_function arg1 arg2}"),
@@ -1769,7 +1736,7 @@ fn interpolated_multiline_expr_stays_flat() {
 
 #[test]
 fn escaped_quote_in_string_preserved() {
-    let src = "let x = \"hello \\\"world\\\"\"";
+    let src = "x () = \"hello \\\"world\\\"\"";
     let result = fmt80(src);
     assert!(result.contains("\\\""), "should escape quotes: {}", result);
     // Must not produce triple-quote """
@@ -2073,7 +2040,7 @@ fn inline_handler_named_with_comments_preserves_multiline() {
 
 #[test]
 fn comment_indentation_preserved() {
-    let src = "#   indented comment\nlet x = 1";
+    let src = "#   indented comment\nx () = 1";
     let result = fmt80(src);
     assert!(
         result.contains("#   indented comment"),

@@ -202,18 +202,6 @@ fn format_decl(decl: &Decl) -> Doc {
             body,
             ..
         } => format_fun_binding(name, params, guard, body),
-        Decl::Let {
-            name,
-            annotation,
-            value,
-            ..
-        } => {
-            let mut lhs = Doc::text(format!("let {}", name));
-            if let Some(ty) = annotation {
-                lhs = lhs.append(Doc::text(": ")).append(format_type_expr(ty));
-            }
-            format_binding(lhs, value)
-        }
         Decl::TypeDef { .. } => format_type_def(decl),
         Decl::TypeAlias { .. } => format_type_alias(decl),
         Decl::RecordDef { .. } => format_record_def(decl),

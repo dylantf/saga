@@ -513,13 +513,6 @@ impl Checker {
         let fun_vars = timed_typecheck_phase(module.as_deref(), "pre_bind_functions", || {
             self.pre_bind_functions(program, &annotations)
         });
-        self.top_level_lets = program
-            .iter()
-            .filter_map(|decl| match decl {
-                Decl::Let { name, .. } => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
         if let Err(errors) = timed_typecheck_phase(module.as_deref(), "register_all_impls", || {
             self.register_all_impls(program)
         }) {
@@ -740,34 +733,6 @@ impl Checker {
 
     pub(crate) fn check_decl(&mut self, decl: &Decl) -> Result<(), Diagnostic> {
         match decl {
-            Decl::Let {
-                id,
-                name,
-                name_span,
-                annotation,
-                value,
-                span,
-                ..
-            } => {
-                let ty = self.infer_expr(value)?;
-                if let Some(ann) = annotation {
-                    let ann_ty = self.convert_user_type_expr(ann, &mut vec![]);
-                    self.coerce_at(&ty, &ann_ty, *span, Some(value))?;
-                }
-                // An open-row trait method bound as a value keeps its
-                // effects as `..a` on the generalised type.
-                let about_to_generalize = self.generalize(&ty).forall;
-                self.resolve_open_row_refs(
-                    crate::typechecker::open_row_refs::OpenRowFinish::Generalized(
-                        &about_to_generalize,
-                    ),
-                );
-                let scheme = self.generalize(&ty);
-                self.env.insert_with_def(name.clone(), scheme, *id);
-                self.lsp.node_spans.insert(*id, *name_span);
-                Ok(())
-            }
-
             Decl::FunBinding { .. } => {
                 // Multi-clause functions are handled in check_program
                 Ok(())

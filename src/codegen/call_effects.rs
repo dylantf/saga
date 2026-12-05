@@ -491,7 +491,6 @@ impl<'a> Populator<'a> {
     fn walk_decl(&mut self, decl: &Decl) {
         self.current_decl = match decl {
             Decl::FunBinding { name, .. }
-            | Decl::Let { name, .. }
             | Decl::HandlerDef { name, .. }
             | Decl::DictConstructor { name, .. } => name.clone(),
             _ => String::new(),
@@ -512,7 +511,6 @@ impl<'a> Populator<'a> {
                 }
                 self.walk_expr(body);
             }
-            Decl::Let { value, .. } => self.walk_expr(value),
             Decl::ImplDef { methods, .. } => {
                 for m in methods {
                     self.walk_expr(&m.node.body);

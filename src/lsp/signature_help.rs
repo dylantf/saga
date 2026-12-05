@@ -185,12 +185,6 @@ fn find_call_in_decl(decl: &Decl, offset: usize) -> Option<ActiveCall> {
             }
             None
         }
-        Decl::Let { value, span, .. } => {
-            if !contains(span, offset) {
-                return None;
-            }
-            find_call_in_expr(value, offset)
-        }
         _ => None,
     }
 }

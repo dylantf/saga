@@ -1013,8 +1013,8 @@ impl Checker {
     /// not call anything, so a function that returns a handler, even one with
     /// no parameters (`fun collect_log : Handler Log`), is not a handler
     /// item: its result has to be bound first (`let h = collect_log`).
-    /// `named` is not a handler declaration; a top-level name that is not a
-    /// `let` is a function.
+    /// `named` is not a handler declaration; every top-level value is a
+    /// function.
     fn check_named_handler_is_not_a_function(
         &self,
         named: &ast::NamedHandlerRef,
@@ -1024,9 +1024,6 @@ impl Checker {
         else {
             return Ok(());
         };
-        if self.top_level_lets.contains(lookup_name) {
-            return Ok(());
-        }
         let Some(scheme) = self.env.get(lookup_name) else {
             return Ok(());
         };

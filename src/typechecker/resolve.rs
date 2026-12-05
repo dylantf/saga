@@ -149,9 +149,7 @@ impl LocalModuleNames {
 
         for decl in program {
             match decl {
-                Decl::FunBinding { name, .. }
-                | Decl::FunSignature { name, .. }
-                | Decl::Let { name, .. } => {
+                Decl::FunBinding { name, .. } | Decl::FunSignature { name, .. } => {
                     out.top_level_values.insert(name.clone());
                 }
                 Decl::TraitDef { name, methods, .. } => {
@@ -746,14 +744,6 @@ impl<'a> Resolver<'a> {
                 }
                 self.pop_value_scope();
             }
-            Decl::Let {
-                annotation, value, ..
-            } => {
-                if let Some(annotation) = annotation {
-                    self.resolve_type_expr(annotation);
-                }
-                self.resolve_expr(value);
-            }
             Decl::TypeDef { variants, .. } => {
                 for variant in variants {
                     for (_, texpr) in &variant.node.fields {
@@ -1217,7 +1207,6 @@ fn walk_decl(decl: &Decl, out: &mut HashMap<String, crate::token::Span>) {
             }
             walk_expr(body, out);
         }
-        Decl::Let { value, .. } => walk_expr(value, out),
         Decl::HandlerDef { body, .. } => walk_handler_body(body, out),
         Decl::ImplDef { methods, .. } => {
             for m in methods {

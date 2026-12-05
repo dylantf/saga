@@ -824,7 +824,6 @@ mod tests {
                 }
                 walk(body, ids);
             }
-            Decl::Let { value, .. } => walk(value, ids),
             Decl::HandlerDef {
                 body,
                 recovered_arms,

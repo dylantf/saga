@@ -538,9 +538,6 @@ fn resolve_decl(
             resolve_expr(body, scope, map, front_resolution);
             scope.pop();
         }
-        Decl::Let { value, .. } => {
-            resolve_expr(value, scope, map, front_resolution);
-        }
         Decl::HandlerDef { body, .. } => {
             resolve_handler_body_names(body, scope, map, front_resolution);
         }

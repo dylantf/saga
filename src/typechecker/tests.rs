@@ -35,11 +35,26 @@ fn check(src: &str) -> Result<Checker, Diagnostic> {
 }
 
 fn infer_expr_type(src: &str) -> Result<Type, Diagnostic> {
-    // Wrap expression in a let binding so we can pull its type
-    let wrapped = format!("let _result = {}", src);
+    // Wrap the expression in a function of `()` so we can pull its type.
+    let wrapped = format!("_result () = {}", src);
     let checker = check(&wrapped)?;
     let scheme = checker.env.get("_result").expect("_result not in env");
-    Ok(checker.sub.apply(&scheme.ty))
+    match checker.sub.apply(&scheme.ty) {
+        Type::Fun(_, result, _) => Ok(*result),
+        other => panic!("_result is not a function: {other:?}"),
+    }
+}
+
+/// The type of a top-level value: what a function of `()` returns.
+fn value_type(checker: &Checker, name: &str) -> Type {
+    let scheme = checker
+        .env
+        .get(name)
+        .unwrap_or_else(|| panic!("{name} not in env"));
+    match checker.sub.apply(&scheme.ty) {
+        Type::Fun(param, result, _) if *param == Type::unit() => *result,
+        other => other,
+    }
 }
 
 pub(super) fn check_with_project_files(
@@ -137,14 +152,14 @@ fn literal_unit() {
 
 #[test]
 fn variable_lookup() {
-    let checker = check("let x = 42\nlet y = x").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("y").unwrap().ty);
+    let checker = check("x () = 42\ny () = x ()").unwrap();
+    let ty = value_type(&checker, "y");
     assert_eq!(ty, Type::int());
 }
 
 #[test]
 fn undefined_variable() {
-    let result = check("let x = y");
+    let result = check("x () = y");
     assert!(result.is_err());
 }
 
@@ -192,8 +207,8 @@ fn function_identity() {
 
 #[test]
 fn function_application() {
-    let checker = check("id x = x\nlet y = id 42").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("y").unwrap().ty);
+    let checker = check("id x = x\ny () = id 42").unwrap();
+    let ty = value_type(&checker, "y");
     assert_eq!(ty, Type::int());
 }
 
@@ -217,8 +232,8 @@ fn block_returns_last() {
 
 #[test]
 fn constructor_type() {
-    let checker = check("type Maybe a\n  = Just(a)\n  | Nothing\nlet x = Just 42").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("x").unwrap().ty);
+    let checker = check("type Maybe a\n  = Just(a)\n  | Nothing\nx () = Just 42").unwrap();
+    let ty = value_type(&checker, "x");
     assert_eq!(ty, Type::Con("Maybe".into(), vec![Type::int()]));
 }
 
@@ -231,16 +246,16 @@ fn case_literal_patterns() {
 #[test]
 fn case_constructor_patterns() {
     let checker =
-        check("type Maybe a\n  = Just(a)\n  | Nothing\nlet x = case Just 42 {\n  Just(n) -> n + 1\n  Nothing -> 0\n}")
+        check("type Maybe a\n  = Just(a)\n  | Nothing\nx () = case Just 42 {\n  Just(n) -> n + 1\n  Nothing -> 0\n}")
             .unwrap();
-    let ty = checker.sub.apply(&checker.env.get("x").unwrap().ty);
+    let ty = value_type(&checker, "x");
     assert_eq!(ty, Type::int());
 }
 
 #[test]
 fn case_branch_type_mismatch() {
     let result = check(
-        "type Maybe a\n  = Just(a)\n  | Nothing\nlet x = case Just 42 {\n  Just(n) -> n\n  Nothing -> \"nope\"\n}",
+        "type Maybe a\n  = Just(a)\n  | Nothing\nx () = case Just 42 {\n  Just(n) -> n\n  Nothing -> \"nope\"\n}",
     );
     assert!(result.is_err());
 }
@@ -248,9 +263,9 @@ fn case_branch_type_mismatch() {
 #[test]
 fn case_binds_pattern_vars() {
     let checker =
-        check("type Maybe a\n  = Just(a)\n  | Nothing\nlet x = case Just \"hello\" {\n  Just(s) -> s <> \" world\"\n  Nothing -> \"default\"\n}")
+        check("type Maybe a\n  = Just(a)\n  | Nothing\nx () = case Just \"hello\" {\n  Just(s) -> s <> \" world\"\n  Nothing -> \"default\"\n}")
             .unwrap();
-    let ty = checker.sub.apply(&checker.env.get("x").unwrap().ty);
+    let ty = value_type(&checker, "x");
     assert_eq!(ty, Type::string());
 }
 
@@ -265,15 +280,15 @@ fn case_with_guard() {
 #[test]
 fn case_pattern_vars_dont_leak() {
     let result = check(
-        "type Maybe a\n  = Just(a)\n  | Nothing\nlet x = case Just 42 {\n  Just(n) -> n\n  Nothing -> n\n}",
+        "type Maybe a\n  = Just(a)\n  | Nothing\nx () = case Just 42 {\n  Just(n) -> n\n  Nothing -> n\n}",
     );
     assert!(result.is_err());
 }
 
 #[test]
 fn constructor_no_args() {
-    let checker = check("type Maybe a\n  = Just(a)\n  | Nothing\nlet x = Nothing").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("x").unwrap().ty);
+    let checker = check("type Maybe a\n  = Just(a)\n  | Nothing\nx () = Nothing").unwrap();
+    let ty = value_type(&checker, "x");
     match ty {
         Type::Con(name, args) => {
             assert_eq!(name, "Maybe");
@@ -320,8 +335,8 @@ fn mutual_recursion() {
 
 #[test]
 fn list_cons_expression() {
-    let checker = check("let xs = 1 :: 2 :: Nil").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("xs").unwrap().ty);
+    let checker = check("xs () = 1 :: 2 :: Nil").unwrap();
+    let ty = value_type(&checker, "xs");
     assert_eq!(
         ty,
         Type::Con(
@@ -333,48 +348,49 @@ fn list_cons_expression() {
 
 #[test]
 fn record_create() {
-    let checker = check("record Point { x: Int, y: Int }\nlet p = Point { x: 3, y: 4 }").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("p").unwrap().ty);
+    let checker = check("record Point { x: Int, y: Int }\np () = Point { x: 3, y: 4 }").unwrap();
+    let ty = value_type(&checker, "p");
     assert_eq!(ty, Type::Con("Point".into(), vec![]));
 }
 
 #[test]
 fn record_field_access() {
     let checker =
-        check("record Point { x: Int, y: Int }\nlet p = Point { x: 3, y: 4 }\nlet a = p.x")
+        check("record Point { x: Int, y: Int }\np () = Point { x: 3, y: 4 }\na () = (p ()).x")
             .unwrap();
-    let ty = checker.sub.apply(&checker.env.get("a").unwrap().ty);
+    let ty = value_type(&checker, "a");
     assert_eq!(ty, Type::int());
 }
 
 #[test]
 fn record_field_type_mismatch() {
-    let result = check("record Point { x: Int, y: Int }\nlet p = Point { x: \"bad\", y: 4 }");
+    let result = check("record Point { x: Int, y: Int }\np () = Point { x: \"bad\", y: 4 }");
     assert!(result.is_err());
 }
 
 #[test]
 fn record_unknown_field() {
-    let result = check("record Point { x: Int, y: Int }\nlet p = Point { x: 1, z: 2 }");
+    let result = check("record Point { x: Int, y: Int }\np () = Point { x: 1, z: 2 }");
     assert!(result.is_err());
 }
 
 #[test]
 fn record_update() {
     let checker = check(
-        "record Point { x: Int, y: Int }\nlet p = Point { x: 3, y: 4 }\nlet q = { p | x: 10 }",
+        "record Point { x: Int, y: Int }\np () = Point { x: 3, y: 4 }\nq () = { (p ()) | x: 10 }",
     )
     .unwrap();
-    let ty = checker.sub.apply(&checker.env.get("q").unwrap().ty);
+    let ty = value_type(&checker, "q");
     assert_eq!(ty, Type::Con("Point".into(), vec![]));
 }
 
 #[test]
 fn record_update_type_mismatch() {
     let result = check(
-        "record Point { x: Int, y: Int }\nlet p = Point { x: 3, y: 4 }\nlet q = { p | x: \"bad\" }",
+        "record Point { x: Int, y: Int }\np () = Point { x: 3, y: 4 }\nq () = { (p ()) | x: \"bad\" }",
     );
-    assert!(result.is_err());
+    let message = result.err().expect("expected a type error").message;
+    assert_eq!(message, "type mismatch: expected Int, got String");
 }
 
 #[test]
@@ -404,27 +420,27 @@ fn record_pattern_with_alias() {
 
 #[test]
 fn polymorphic_record_create() {
-    let checker = check("record Box a { value: a }\nlet b = Box { value: 42 }").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("b").unwrap().ty);
+    let checker = check("record Box a { value: a }\nb () = Box { value: 42 }").unwrap();
+    let ty = value_type(&checker, "b");
     assert_eq!(ty, Type::Con("Box".into(), vec![Type::int()]));
 }
 
 #[test]
 fn polymorphic_record_field_access() {
     let checker =
-        check("record Box a { value: a }\nlet b = Box { value: 42 }\nlet v = b.value").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("v").unwrap().ty);
+        check("record Box a { value: a }\nb () = Box { value: 42 }\nv () = (b ()).value").unwrap();
+    let ty = value_type(&checker, "v");
     assert_eq!(ty, Type::int());
 }
 
 #[test]
 fn polymorphic_record_different_instantiations() {
     let checker = check(
-        "record Box a { value: a }\nlet b1 = Box { value: 42 }\nlet b2 = Box { value: \"hello\" }",
+        "record Box a { value: a }\nb1 () = Box { value: 42 }\nb2 () = Box { value: \"hello\" }",
     )
     .unwrap();
-    let ty1 = checker.sub.apply(&checker.env.get("b1").unwrap().ty);
-    let ty2 = checker.sub.apply(&checker.env.get("b2").unwrap().ty);
+    let ty1 = value_type(&checker, "b1");
+    let ty2 = value_type(&checker, "b2");
     assert_eq!(ty1, Type::Con("Box".into(), vec![Type::int()]));
     assert_eq!(ty2, Type::Con("Box".into(), vec![Type::string()]));
 }
@@ -432,9 +448,9 @@ fn polymorphic_record_different_instantiations() {
 #[test]
 fn polymorphic_record_update() {
     let checker =
-        check("record Box a { value: a }\nlet b = Box { value: 42 }\nlet b2 = { b | value: 99 }")
+        check("record Box a { value: a }\nb () = Box { value: 42 }\nb2 () = { (b ()) | value: 99 }")
             .unwrap();
-    let ty = checker.sub.apply(&checker.env.get("b2").unwrap().ty);
+    let ty = value_type(&checker, "b2");
     assert_eq!(ty, Type::Con("Box".into(), vec![Type::int()]));
 }
 
@@ -465,8 +481,8 @@ fn polymorphic_record_pattern() {
 #[test]
 fn polymorphic_record_two_params() {
     let checker =
-        check("record Pair a b { fst: a, snd: b }\nlet p = Pair { fst: 1, snd: \"hi\" }").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("p").unwrap().ty);
+        check("record Pair a b { fst: a, snd: b }\np () = Pair { fst: 1, snd: \"hi\" }").unwrap();
+    let ty = value_type(&checker, "p");
     assert_eq!(
         ty,
         Type::Con("Pair".into(), vec![Type::int(), Type::string()])
@@ -476,17 +492,17 @@ fn polymorphic_record_two_params() {
 #[test]
 fn polymorphic_record_field_access_infers_param() {
     let checker = check(
-        "record Box a { value: a }\nget_value b = b.value\nlet x = get_value (Box { value: 42 })",
+        "record Box a { value: a }\nget_value b = b.value\nx () = get_value (Box { value: 42 })",
     )
     .unwrap();
-    let ty = checker.sub.apply(&checker.env.get("x").unwrap().ty);
+    let ty = value_type(&checker, "x");
     assert_eq!(ty, Type::int());
 }
 
 #[test]
 fn polymorphic_record_constructor_as_function() {
     // Record constructor should be usable as a function: Box : a -> Box a
-    let checker = check("record Box a { value: a }\nlet b = Box { value: 42 }").unwrap();
+    let checker = check("record Box a { value: a }\nb () = Box { value: 42 }").unwrap();
     let scheme = checker.constructors.get("Box").unwrap();
     assert_eq!(scheme.forall.len(), 1);
 }
@@ -551,8 +567,8 @@ fn annotation_polymorphic() {
 
 #[test]
 fn pipe_operator() {
-    let checker = check("let x = 42 |> show").unwrap();
-    let ty = checker.sub.apply(&checker.env.get("x").unwrap().ty);
+    let checker = check("x () = 42 |> show").unwrap();
+    let ty = value_type(&checker, "x");
     assert_eq!(ty, Type::string());
 }
 
@@ -1865,7 +1881,7 @@ impl Child for Int {
 }
 fun both : a -> Int where {a: Child}
 both x = parent x + child x
-let answer = both 2",
+answer () = both 2",
     );
     assert!(result.is_ok(), "got: {:?}", result.err());
 }
@@ -1960,7 +1976,7 @@ fn show_works_for_primitives() {
     check("main () = dbg \"hello\"").unwrap();
     check("main () = dbg (show True)").unwrap();
     check("main () = dbg (debug ())").unwrap();
-    check("let x = show 42\nmain () = dbg x").unwrap();
+    check("x () = show 42\nmain () = dbg (x ())").unwrap();
 }
 
 #[test]
@@ -2160,9 +2176,12 @@ fn monoid_empty_for_stdlib_semigroups() {
 fun combine_empty : a -> a where {a: Monoid}
 combine_empty x = combine empty x
 
-let s : String = combine_empty "hello"
-let xs : List Int = combine_empty [1, 2]
-let bs : BitString = combine_empty <<1, 2>>
+fun s : Unit -> String
+s () = combine_empty "hello"
+fun xs : Unit -> List Int
+xs () = combine_empty [1, 2]
+fun bs : Unit -> BitString
+bs () = combine_empty <<1, 2>>
 "#,
     );
     assert!(result.is_ok(), "got: {:?}", result.err());
@@ -2519,14 +2538,18 @@ main () = { let n: Int = 10\n add n }",
 }
 
 #[test]
-fn top_level_let_annotation_correct() {
-    check("let x: Int = 5\nmain () = x").unwrap();
-}
-
-#[test]
-fn top_level_let_annotation_mismatch() {
-    let result = check("let x: String = 5\nmain () = x");
-    assert!(result.is_err());
+fn top_level_let_is_rejected() {
+    // A top-level value is a function of `()`; there is no top-level `let`.
+    let tokens = Lexer::new("let x = 5\n").lex().expect("lex error");
+    let err = Parser::new(tokens)
+        .parse_program()
+        .expect_err("expected a parse error");
+    assert!(
+        err.message
+            .starts_with("`let` is only allowed inside a function body"),
+        "{}",
+        err.message
+    );
 }
 
 // --- String interpolation ---
@@ -2553,7 +2576,7 @@ main () = $"val: {Foo}""#,
 fn exhaustive_case_all_constructors() {
     check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) -> n
   Nothing -> 0
 }",
@@ -2565,7 +2588,7 @@ let x = case Just 42 {
 fn exhaustive_case_wildcard() {
     check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) -> n
   _ -> 0
 }",
@@ -2577,7 +2600,7 @@ let x = case Just 42 {
 fn exhaustive_case_var_pattern() {
     check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   y -> 0
 }",
     )
@@ -2588,7 +2611,7 @@ let x = case Just 42 {
 fn non_exhaustive_case_missing_constructor() {
     let result = check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) -> n
 }",
     );
@@ -2606,8 +2629,8 @@ fn non_exhaustive_case_on_prelude_types() {
     // Variants of imported types are looked up by the type's canonical name;
     // they were once registered under the bare name and never found.
     for (src, missing) in [
-        ("let x = case Just 1 {\n  Just n -> n\n}", "missing Nothing"),
-        ("let x = case Ok 1 {\n  Ok n -> n\n}", "missing Err(_)"),
+        ("x () = case Just 1 {\n  Just n -> n\n}", "missing Nothing"),
+        ("x () = case Ok 1 {\n  Ok n -> n\n}", "missing Err(_)"),
         (
             "fun f : Maybe Int -> Int\nf (Just n) = n",
             "missing Nothing",
@@ -2666,7 +2689,7 @@ fn let_with_a_refutable_pattern_needs_assert() {
 #[test]
 fn non_exhaustive_witnesses_are_written_as_patterns() {
     let err =
-        check("let x = case (Just 1, [1]) {\n  (Just x, []) -> x\n  (Nothing, _ :: _) -> 2\n}")
+        check("x () = case (Just 1, [1]) {\n  (Just x, []) -> x\n  (Nothing, _ :: _) -> 2\n}")
             .err()
             .expect("expected type error");
     assert!(
@@ -2675,7 +2698,7 @@ fn non_exhaustive_witnesses_are_written_as_patterns() {
         "got: {}",
         err.message
     );
-    let err = check("let x = case { a: Just 1, b_c: True } {\n  { a: Just x, b_c: True } -> x\n}")
+    let err = check("x () = case { a: Just 1, b_c: True } {\n  { a: Just x, b_c: True } -> x\n}")
         .err()
         .expect("expected type error");
     assert!(
@@ -2704,7 +2727,7 @@ f c = case c {
 #[test]
 fn exhaustive_case_bool_literals() {
     check(
-        "let x = case True {
+        "x () = case True {
   True -> 1
   False -> 0
 }",
@@ -2715,7 +2738,7 @@ fn exhaustive_case_bool_literals() {
 #[test]
 fn non_exhaustive_case_bool_missing_false() {
     let result = check(
-        "let x = case True {
+        "x () = case True {
   True -> 1
 }",
     );
@@ -2729,7 +2752,7 @@ fn exhaustive_case_guard_with_wildcard_fallback() {
     // Guarded arm doesn't count for exhaustiveness, but wildcard fallback covers all
     check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) when n > 0 -> n
   _ -> 0
 }",
@@ -2742,7 +2765,7 @@ fn non_exhaustive_case_only_guarded_arm() {
     // Guarded arm alone doesn't cover the constructor
     let result = check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) when n > 0 -> n
   Nothing -> 0
 }",
@@ -2756,7 +2779,7 @@ let x = case Just 42 {
 fn case_int_with_wildcard() {
     // Int with literal patterns + wildcard is fine
     check(
-        "let x = case 42 {
+        "x () = case 42 {
   0 -> \"zero\"
   _ -> \"other\"
 }",
@@ -2770,7 +2793,7 @@ fn do_else_exhaustive() {
         "type Result a e = Ok(a) | Err(e)
 fun get : Unit -> Result Int String
 get () = Ok(42)
-let x = do {
+x () = do {
   Ok(n) <- get ()
   n
 } else {
@@ -2786,7 +2809,7 @@ fn do_else_non_exhaustive() {
         "type Shape = Circle | Rect | Point
 fun get_shape : Unit -> Shape
 get_shape () = Circle
-let x = do {
+x () = do {
   Circle <- get_shape ()
   1
 } else {
@@ -2804,7 +2827,7 @@ fn do_else_wildcard_covers_all() {
         "type Result a e = Ok(a) | Err(e)
 fun get : Unit -> Result Int String
 get () = Ok(42)
-let x = do {
+x () = do {
   Ok(n) <- get ()
   n
 } else {
@@ -2832,7 +2855,7 @@ fun step1 : Unit -> Result Int DecodeError
 step1 () = Ok(1)
 fun step2 : Unit -> Result String DecodeError
 step2 () = Ok(\"two\")
-let _ = {
+_ () = {
   let result = do {
     Ok(n) <- step1 ()
     Ok(s) <- step2 ()
@@ -2852,7 +2875,7 @@ let _ = {
 fn unreachable_duplicate_constructor() {
     let result = check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) -> n
   Nothing -> 0
   Just(m) -> m
@@ -2867,7 +2890,7 @@ let x = case Just 42 {
 fn unreachable_after_wildcard() {
     let result = check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   _ -> 0
   Just(n) -> n
 }",
@@ -2880,7 +2903,7 @@ let x = case Just 42 {
 fn unreachable_wildcard_after_all_covered() {
     let result = check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) -> n
   Nothing -> 0
   _ -> 99
@@ -2893,7 +2916,7 @@ let x = case Just 42 {
 #[test]
 fn unreachable_bool_duplicate() {
     let result = check(
-        "let x = case True {
+        "x () = case True {
   True -> 1
   False -> 0
   True -> 2
@@ -2909,7 +2932,7 @@ fn guarded_arm_not_redundant() {
     // A guarded arm followed by an unguarded arm for the same constructor is fine
     check(
         "type Maybe a = Just(a) | Nothing
-let x = case Just 42 {
+x () = case Just 42 {
   Just(n) when n > 0 -> n
   Just(n) -> 0
   Nothing -> 0
@@ -2923,7 +2946,7 @@ let x = case Just 42 {
 #[test]
 fn int_case_without_wildcard() {
     let result = check(
-        "let x = case 42 {
+        "x () = case 42 {
   0 -> \"zero\"
   1 -> \"one\"
 }",
@@ -2936,7 +2959,7 @@ fn int_case_without_wildcard() {
 #[test]
 fn int_case_with_var_fallback() {
     check(
-        "let x = case 42 {
+        "x () = case 42 {
   0 -> \"zero\"
   n -> \"other\"
 }",
@@ -2947,7 +2970,7 @@ fn int_case_with_var_fallback() {
 #[test]
 fn int_case_only_guarded_arms() {
     let result = check(
-        "let x = case 42 {
+        "x () = case 42 {
   n when n > 0 -> \"positive\"
   n when n < 0 -> \"negative\"
 }",
@@ -2960,7 +2983,7 @@ fn int_case_only_guarded_arms() {
 #[test]
 fn string_case_without_wildcard() {
     let result = check(
-        r#"let x = case "hello" {
+        r#"x () = case "hello" {
   "hello" -> 1
   "world" -> 2
 }"#,
@@ -2973,7 +2996,7 @@ fn string_case_without_wildcard() {
 #[test]
 fn string_case_only_guarded_arms() {
     let result = check(
-        r#"let x = case "hello" {
+        r#"x () = case "hello" {
   s when s == "hello" -> 1
 }"#,
     );
@@ -2988,8 +3011,8 @@ fn string_case_only_guarded_arms() {
 fn record_pattern_with_literal_field_non_exhaustive() {
     let result = check(
         r#"record User { name: String, age: Int }
-let u = User "Dylan" 25
-let x = case u {
+u () = User "Dylan" 25
+x () = case (u ()) {
   User { name: "Dylan", .. } -> 1
 }"#,
     );
@@ -3005,8 +3028,8 @@ let x = case u {
 fn record_pattern_with_wildcard_field_exhaustive() {
     check(
         r#"record User { name: String, age: Int }
-let u = User "Dylan" 25
-let x = case u {
+u () = User "Dylan" 25
+x () = case (u ()) {
   User { name: "Dylan", .. } -> 1
   User { .. } -> 2
 }"#,
@@ -3019,8 +3042,8 @@ fn record_pattern_bare_binding_exhaustive() {
     // User { name, age } lists all fields -- should be exhaustive
     check(
         r#"record User { name: String, age: Int }
-let u = User "Dylan" 25
-let x = case u {
+u () = User "Dylan" 25
+x () = case (u ()) {
   User { name, age } -> 1
 }"#,
     )
@@ -3031,8 +3054,8 @@ let x = case u {
 fn record_pattern_partial_without_rest_is_error() {
     let result = check(
         r#"record User { name: String, age: Int }
-let u = User "Dylan" 25
-let x = case u {
+u () = User "Dylan" 25
+x () = case u {
   User { name } -> 1
 }"#,
     );
@@ -3049,8 +3072,8 @@ fn record_pattern_partial_with_rest() {
     // User { name, .. } is allowed -- `..` means ignore remaining fields
     check(
         r#"record User { name: String, age: Int }
-let u = User "Dylan" 25
-let x = case u {
+u () = User "Dylan" 25
+x () = case (u ()) {
   User { name, .. } -> 1
 }"#,
     )
@@ -3061,8 +3084,8 @@ let x = case u {
 fn record_nested_anon_record_literal_non_exhaustive() {
     let result = check(
         r#"record House { address: { street: String, city: String }, bedrooms: Int }
-let h = House { address: { street: "250th", city: "NYC" }, bedrooms: 3 }
-let x = case h {
+h () = House { address: { street: "250th", city: "NYC" }, bedrooms: 3 }
+x () = case (h ()) {
   House { address: { street: "250th Street", city }, .. } -> 1
 }"#,
     );
@@ -3078,8 +3101,8 @@ let x = case h {
 fn record_nested_anon_record_with_catchall() {
     check(
         r#"record House { address: { street: String, city: String }, bedrooms: Int }
-let h = House { address: { street: "250th", city: "NYC" }, bedrooms: 3 }
-let x = case h {
+h () = House { address: { street: "250th", city: "NYC" }, bedrooms: 3 }
+x () = case (h ()) {
   House { address: { street: "250th Street", city }, .. } -> 1
   House { .. } -> 2
 }"#,
@@ -3091,8 +3114,8 @@ let x = case h {
 fn anon_record_partial_with_rest() {
     check(
         r#"record House { address: { street: String, city: String }, bedrooms: Int }
-let h = House { address: { street: "250th", city: "NYC" }, bedrooms: 3 }
-let x = case h {
+h () = House { address: { street: "250th", city: "NYC" }, bedrooms: 3 }
+x () = case (h ()) {
   House { address: { street, .. }, .. } -> street
 }"#,
     )
@@ -4434,7 +4457,7 @@ impl Display for Wrapper {
 
 #[test]
 fn script_mode_allows_std_imports() {
-    check("import Std.List\nlet xs = List.map (fun x -> x + 1) [1, 2, 3]").unwrap();
+    check("import Std.List\nxs () = List.map (fun x -> x + 1) [1, 2, 3]").unwrap();
 }
 
 #[test]
@@ -4453,7 +4476,7 @@ fn script_mode_rejects_user_imports() {
 fn local_function_simple() {
     check(
         r#"
-let result = {
+result () = {
   let double x = x + 1
   double 5
 }
@@ -4466,7 +4489,7 @@ let result = {
 fn local_function_recursive() {
     check(
         r#"
-let result = {
+result () = {
   let fact n = if n == 0 then 1 else n * fact (n - 1)
   fact 5
 }
@@ -4479,7 +4502,7 @@ let result = {
 fn local_function_multi_clause() {
     check(
         r#"
-let result = {
+result () = {
   let fib 0 = 0
   let fib 1 = 1
   let fib n = fib (n - 1) + fib (n - 2)
@@ -4495,7 +4518,7 @@ fn derive_show_simple_enum() {
     check(
         r#"
 type Color = Red | Green | Blue deriving (Show)
-let x = show Red
+x () = show Red
 "#,
     )
     .unwrap();
@@ -4510,7 +4533,7 @@ type Shape
   | Rect(Int, Int)
   | Point
   deriving (Show)
-let x = show (Circle 5)
+x () = show (Circle 5)
 "#,
     )
     .unwrap();
@@ -4521,7 +4544,7 @@ fn derive_show_polymorphic() {
     check(
         r#"
 type Box a = Box(a) | Empty deriving (Show)
-let x = show (Box 42)
+x () = show (Box 42)
 "#,
     )
     .unwrap();
@@ -4532,8 +4555,9 @@ fn derive_default_record() {
     check(
         r#"
 record Settings { retries: Int, name: String, enabled: Bool } deriving (Default)
-let x : Settings = default
-let y = x.retries + 1
+fun x : Unit -> Settings
+x () = default
+y () = (x ()).retries + 1
 "#,
     )
     .unwrap();
@@ -4544,8 +4568,9 @@ fn derive_default_parameterized_record() {
     check(
         r#"
 record Box a { value: a, label: String } deriving (Default)
-let x : Box Int = default
-let y = x.value + 1
+fun x : Unit -> Box Int
+x () = default
+y () = (x ()).value + 1
 "#,
     )
     .unwrap();
@@ -4557,8 +4582,9 @@ fn derive_default_record_does_not_require_phantom_param_default() {
         r#"
 type Marker = Marker
 record Phantom a { value: Int } deriving (Default)
-let x : Phantom Marker = default
-let y = x.value + 1
+fun x : Unit -> Phantom Marker
+x () = default
+y () = (x ()).value + 1
 "#,
     )
     .unwrap();
@@ -8071,8 +8097,8 @@ fn trait_default_body_fires_when_method_omitted() {
                impl Greet for Person {\n\
                  greet_with prefix p = prefix\n\
                }\n\
-               let p = Person { name: \"alice\" }\n\
-               let msg = greet p\n";
+               p () = Person { name: \"alice\" }\n\
+               msg () = greet (p ())\n";
     check(src).unwrap();
 }
 
@@ -8088,8 +8114,8 @@ fn trait_default_body_explicit_override_wins() {
                  greet_with prefix p = prefix\n\
                  greet p = \"override\"\n\
                }\n\
-               let p = Person { name: \"alice\" }\n\
-               let msg = greet p\n";
+               p () = Person { name: \"alice\" }\n\
+               msg () = greet (p ())\n";
     check(src).unwrap();
 }
 
@@ -8127,7 +8153,7 @@ fn trait_with_multiple_defaults() {
                impl MultiDef for N {\n\
                  root n = 1\n\
                }\n\
-               let v = triple (N { v: 0 })\n";
+               v () = triple (N { v: 0 })\n";
     check(src).unwrap();
 }
 
@@ -8143,7 +8169,7 @@ fn trait_default_body_parameterized_impl() {
                  unwrap (Box { value: v }) = unwrap v\n\
                }\n\
                impl Wrap for Int { unwrap n = n }\n\
-               let n = describe (Box { value: Box { value: 5 } })\n";
+               n () = describe (Box { value: Box { value: 5 } })\n";
     check(src).unwrap();
 }
 
@@ -8160,7 +8186,7 @@ fn trait_default_body_cross_module() {
                 impl Greet for Person {\n\
                   greet_with prefix p = prefix\n\
                 }\n\
-                let msg = greet (Person { name: \"alice\" })\n";
+                msg () = greet (Person { name: \"alice\" })\n";
     check_with_project_files(&[("lib/DefLib.saga", lib)], main).unwrap();
 }
 
@@ -8177,7 +8203,7 @@ fn trait_default_body_cross_module_references_own_constructor() {
                }\n";
     let main = "import BoxLib (Boxable)\n\
                 impl Boxable for Int {}\n\
-                let b = box_it 42\n";
+                b () = box_it 42\n";
     check_with_project_files(&[("lib/BoxLib.saga", lib)], main).unwrap();
 }
 
@@ -8194,7 +8220,7 @@ fn trait_default_body_cross_module_references_private_constructor() {
                }\n";
     let main = "import BoxLib (Boxable)\n\
                 impl Boxable for Int {}\n\
-                let b = box_it 42\n";
+                b () = box_it 42\n";
     check_with_project_files(&[("lib/BoxLib.saga", lib)], main).unwrap();
 }
 
@@ -8210,7 +8236,7 @@ fn trait_default_body_with_where_constraint() {
                impl Pretty for Int {\n\
                  pretty_with p n = p <> show n\n\
                }\n\
-               let s = pretty 42\n";
+               s () = pretty 42\n";
     check(src).unwrap();
 }
 
@@ -8221,7 +8247,7 @@ fn alias_primitive_is_interchangeable_with_underlying() {
     let src = "type alias UserId = Int\n\
                fun f : UserId -> Int\n\
                f x = x + 1\n\
-               let y = f 5\n";
+               y () = f 5\n";
     check(src).expect("basic primitive alias should typecheck");
 }
 
@@ -8323,7 +8349,7 @@ fn alias_cross_module_round_trips() {
     let main = "import Lib\n\
                 fun consume : Lib.UserId -> Int\n\
                 consume x = x + 1\n\
-                let y = consume 7\n";
+                y () = consume 7\n";
     check_with_project_files(&[("lib/Lib.saga", lib)], main)
         .expect("cross-module alias should resolve");
 }
@@ -8571,8 +8597,8 @@ fn record_builder_fixture(body: &str) -> String {
          }}\n\
          record builder Projection {{ start: projection_start, field: projection_field }}\n\
          record User {{ name: String, age: Int }}\n\
-         let name_p = Projection \"Ada\"\n\
-         let age_p = Projection 42\n\
+         name_p () = Projection \"Ada\"\n\
+         age_p () = Projection 42\n\
          {}",
         body
     )
@@ -8582,7 +8608,7 @@ fn record_builder_fixture(body: &str) -> String {
 fn record_build_named_typechecks_through_builder_functions() {
     check(&record_builder_fixture(
         "fun ok : Unit -> Projection User\n\
-         ok () = build Projection User { age: age_p, name: name_p }\n",
+         ok () = build Projection User { age: age_p (), name: name_p () }\n",
     ))
     .unwrap();
 }
@@ -8591,7 +8617,7 @@ fn record_build_named_typechecks_through_builder_functions() {
 fn record_build_anonymous_typechecks_with_synthesized_constructor() {
     check(&record_builder_fixture(
         "fun ok : Unit -> Projection { age: Int, name: String }\n\
-         ok () = build Projection { name: name_p, age: age_p }\n",
+         ok () = build Projection { name: name_p (), age: age_p () }\n",
     ))
     .unwrap();
 }
@@ -8600,7 +8626,7 @@ fn record_build_anonymous_typechecks_with_synthesized_constructor() {
 fn record_build_named_reports_missing_field() {
     let err = check(&record_builder_fixture(
         "fun bad : Unit -> Projection User\n\
-         bad () = build Projection User { name: name_p }\n",
+         bad () = build Projection User { name: name_p () }\n",
     ))
     .err()
     .expect("expected missing-field diagnostic");
@@ -8615,7 +8641,7 @@ fn record_build_named_reports_missing_field() {
 fn record_build_named_reports_unknown_field() {
     let err = check(&record_builder_fixture(
         "fun bad : Unit -> Projection User\n\
-         bad () = build Projection User { name: name_p, age: age_p, bogus: age_p }\n",
+         bad () = build Projection User { name: name_p (), age: age_p (), bogus: age_p () }\n",
     ))
     .err()
     .expect("expected unknown-field diagnostic");
@@ -8808,8 +8834,8 @@ const LAMBDA_ROW_PRELUDE: &str = "effect Skip {\n  fun skip : Unit -> Int\n}\n";
 /// Effect names on each arrow of the curried type of top-level
 /// `let f = <lambda>`, outermost arrow first.
 fn lambda_arrow_rows(lambda: &str) -> Vec<Vec<String>> {
-    let checker = check(&format!("{LAMBDA_ROW_PRELUDE}let f = {lambda}")).unwrap();
-    let mut ty = checker.sub.apply(&checker.env.get("f").unwrap().ty);
+    let checker = check(&format!("{LAMBDA_ROW_PRELUDE}f () = {lambda}")).unwrap();
+    let mut ty = value_type(&checker, "f");
     let mut rows = Vec::new();
     while let Type::Fun(_, ret, row) = ty {
         assert!(row.tails.is_empty(), "unexpected open row");
@@ -9539,13 +9565,11 @@ fn with_rejects_a_function_that_returns_a_handler() {
 fn with_accepts_handler_values_bound_from_handler_functions() {
     check(&format!(
         "{ASK_HANDLER_FUNCTIONS}
-let top = seven
-
 fun go : Handler Ask -> Int
 go param = {{
   let local = seven
   let made = answer 3
-  (ask! () with local) + (ask! () with made) + (ask! () with param) + (ask! () with top)
+  (ask! () with local) + (ask! () with made) + (ask! () with param)
 }}
 "
     ))

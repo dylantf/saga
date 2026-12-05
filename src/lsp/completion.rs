@@ -161,9 +161,6 @@ fn top_level_completion_names(parse: Option<&ParseSnapshot>) -> Vec<(&str, Compl
             ast::Decl::FunBinding { name, .. } if !annotated.contains(name.as_str()) => {
                 names.push((name.as_str(), CompletionItemKind::FUNCTION));
             }
-            ast::Decl::Let { name, .. } => {
-                names.push((name.as_str(), CompletionItemKind::VARIABLE));
-            }
             ast::Decl::TypeDef { name, .. }
             | ast::Decl::TypeAlias { name, .. }
             | ast::Decl::RecordDef { name, .. } => {
@@ -453,9 +450,6 @@ fn containing_value_decl(
 ) -> Option<(saga::token::Span, Option<saga::token::Span>)> {
     program.iter().find_map(|decl| match decl {
         ast::Decl::FunBinding {
-            name_span, span, ..
-        }
-        | ast::Decl::Let {
             name_span, span, ..
         } if span.start <= offset && offset <= span.end => Some((*span, Some(*name_span))),
         _ => None,
