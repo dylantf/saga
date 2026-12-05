@@ -10,7 +10,7 @@ examples/07-pattern-matching.saga c13fce220801d360
 examples/08-bst.saga b061fbb7fd580a8a
 examples/09-sorting.saga 07986aa12068c370
 examples/10-log-effect.saga 2732ad1bde287a02
-examples/11-fail-effect.saga f4174ed882a0c5c4
+examples/11-fail-effect.saga f6e921dfd6a4b246
 examples/12-effect-continuation.saga 56e3b9ea3711c823
 examples/13-strings.saga 9272161ea45a1ee8
 examples/14-fail-to-result.saga 3763e8e1734c3361
@@ -34,7 +34,7 @@ examples/31-supervisor.saga 738c46652713c338
 examples/32-monitor.saga ee42de0838434c3a
 examples/33-timer.saga 0acdb8b86c3ef8fc
 examples/34-link.saga 001a38f110860c20
-examples/35-async.saga 058060d893e21454
+examples/35-async.saga b2f16226946bd257
 examples/36-sync-actor.saga a9f5fe0e12d05059
 examples/37-trait-constrained-effects.saga bc7c272c4ec4e93a
 examples/38-file-io.saga 79736ccb9001bb7d
@@ -140,7 +140,7 @@ fixtures/modules/Printable d2eba40978f8172c
 fixtures/modules/Shapes 6253ef280c220d7d
 stdlib/Std.Actor bcf4cc0791c397fb
 stdlib/Std.Array fcee72076ce93f14
-stdlib/Std.Async c8f4d33a3b35fdb3
+stdlib/Std.Async df3f197c26d19119
 stdlib/Std.AtomicRef faab1ac0d6affcbe
 stdlib/Std.Base 10b9825eef0c33ed
 stdlib/Std.BitString b4cefdb32296fafc

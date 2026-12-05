@@ -239,7 +239,7 @@ fn trait_impls_preserve_distinct_neweffect_instances() {
     // `neweffect` instances (a row holds one application per family).
     let src = r#"
 effect Fail e {
-  fun fail : e -> a
+  fun fail : e -> Int
 }
 
 neweffect FailText = Fail String
@@ -281,7 +281,7 @@ fn cross_module_trait_impls_preserve_distinct_neweffect_instances() {
     let lib = r#"module Applied.Decode
 
 pub effect Fail e {
-  fun fail : e -> a
+  fun fail : e -> Int
 }
 
 pub neweffect FailText = Fail String
@@ -1392,7 +1392,7 @@ fn nested_handler_replaces_only_matching_neweffect_instance() {
     // Was `Fail String` and `Fail Int`; now two `neweffect` instances.
     let src = r#"
 effect Fail e {
-  fun fail : e -> a
+  fun fail : e -> Int
 }
 
 neweffect FailString = Fail String
@@ -1431,7 +1431,7 @@ fn neweffect_handler_factory_coexists_with_sibling_instance() {
     // two `neweffect` instances.
     let src = r#"
 effect Fail e {
-  fun fail : e -> a
+  fun fail : e -> Int
 }
 
 neweffect FailString = Fail String
@@ -1469,7 +1469,7 @@ fn open_row_inner_handler_preserves_sibling_instance_in_tail() {
     // row does not name.
     let src = r#"
 effect Fail e {
-  fun fail : e -> a
+  fun fail : e -> Int
 }
 
 neweffect FailString = Fail String
@@ -2602,7 +2602,7 @@ import Std.Ref (MutRef, Ref, beam_ref)
 import Std.Fail (Fail)
 
 handler default_zero for Fail String {
-  fail _ = resume "0"
+  fail _ = "0"
 }
 
 fun read_or_default : MutRef String -> String needs {Fail String, Ref}
@@ -8682,4 +8682,190 @@ fn tuple_debug_with_a_list_element_is_a_pure_function() {
   if debug (1, [2]) == "(1, [2])" then 7 else 0"#,
         7,
     );
+}
+
+// ---------------------------------------------------------------------------
+// A handler arm implements its operation's declared signature, and each
+// perform instantiates that signature afresh: `pick : List a -> a` performed
+// at `String` gets a `String` back. So the arm must work for every choice of
+// the operation's type variables. `pick xs = resume 1` only works at `Int`;
+// it used to typecheck and then crash wherever `pick` was performed at
+// another type.
+// ---------------------------------------------------------------------------
+
+const PICK_EFFECT: &str = r#"module Main
+
+effect Pick {
+  fun pick : List a -> a
+}
+
+fun choose_name : Unit -> String needs {Pick}
+choose_name () = pick! ["a", "b"]
+"#;
+
+#[test]
+fn inline_arm_cannot_pin_an_operation_type_variable() {
+    let message = typecheck_error(&format!(
+        r#"{PICK_EFFECT}
+pub fun result : Unit -> String
+result () = choose_name () with {{ pick xs = resume 1 }}
+"#
+    ));
+    assert!(
+        message.contains("operation `pick` is declared to work at any type")
+            && message.contains("only works when that type is `Int`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn named_handler_arm_cannot_pin_an_operation_type_variable() {
+    let message = typecheck_error(&format!(
+        r#"{PICK_EFFECT}
+handler one for Pick {{
+  pick xs = resume 1
+}}
+
+pub fun result : Unit -> String
+result () = choose_name () with one
+"#
+    ));
+    assert!(
+        message.contains("operation `pick` is declared to work at any type")
+            && message.contains("only works when that type is `Int`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn arm_cannot_merge_two_operation_type_variables() {
+    let message = typecheck_error(
+        r#"module Main
+
+effect Conv {
+  fun conv : a -> b
+}
+
+fun use_it : Unit -> String needs {Conv}
+use_it () = conv! 1
+
+pub fun result : Unit -> String
+result () = use_it () with { conv x = resume x }
+"#,
+    );
+    assert!(
+        message.contains("operation `conv` is declared with independent type variables"),
+        "{message}"
+    );
+}
+
+/// The arm ties the operation's type to a variable of the enclosing
+/// function: `go 1` would make `pick` return an `Int` where a `String` is
+/// expected.
+#[test]
+fn arm_cannot_tie_an_operation_type_variable_to_the_enclosing_scope() {
+    let message = typecheck_error(&format!(
+        r#"{PICK_EFFECT}
+go y = choose_name () with {{ pick xs = resume y }}
+
+pub fun result : Unit -> String
+result () = go 1
+"#
+    ));
+    assert!(
+        message.contains("operation `pick` is declared to work at any type")
+            && message.contains("passes that type on to its surroundings"),
+        "{message}"
+    );
+}
+
+/// Performing an outer effect at the operation's type would fix that
+/// effect's argument to one type for every perform of `pick`.
+#[test]
+fn arm_cannot_perform_an_outer_effect_at_an_operation_type_variable() {
+    let message = typecheck_error(&format!(
+        r#"{PICK_EFFECT}
+effect Emit t {{
+  fun emit : t -> Unit
+}}
+
+pub fun result : Unit -> Int
+result () = {{
+  let s = {{
+    choose_name () with {{
+      pick xs = case xs {{
+        x :: _ -> {{ emit! x; resume x }}
+        [] -> "none"
+      }}
+    }}
+  }} with {{ emit v = resume () }}
+  0
+}}
+"#
+    ));
+    assert!(
+        message.contains("operation `pick` is declared to work at any type")
+            && message.contains("passes that type on to its surroundings"),
+        "{message}"
+    );
+}
+
+#[test]
+fn arms_that_work_for_every_operation_type_are_accepted() {
+    let src = format!(
+        r#"{PICK_EFFECT}
+fun choose_num : Unit -> Int needs {{Pick}}
+choose_num () = pick! [10, 20] + pick! [1, 2]
+
+handler first for Pick needs {{Pick}} {{
+  pick xs = case xs {{
+    x :: _ -> resume x
+    [] -> resume (pick! xs)
+  }}
+}}
+
+pub fun result : Unit -> String
+result () = {{
+  let s = choose_name () with {{
+    pick xs = case xs {{
+      _ :: y :: _ -> resume y
+      x :: _ -> resume x
+      [] -> "none"
+    }}
+  }}
+  let all = choose_num () with {{
+    pick xs = List.flat_map (fun x -> resume x) xs
+    return v = [v]
+  }}
+  let n = (choose_num () with first) with {{ pick _ = 0 }}
+  s <> " " <> debug all <> " " <> show n
+}}
+"#
+    );
+    check_result_string(
+        "arms_for_every_operation_type",
+        &src,
+        "b [11, 12, 21, 22] 11",
+    );
+}
+
+/// `Std.Async`'s handler used to send every result through the caller's
+/// single mailbox type and have `await` take whichever message came first,
+/// so futures of different types could be taken for one another.
+#[test]
+fn async_futures_of_different_types_are_awaited_by_identity() {
+    let src = r#"module Main
+
+import Std.Async (Async, async_handler)
+
+pub fun result : Unit -> String
+result () = {
+  let f1 = async! (fun () -> 1)
+  let f2 = async! (fun () -> "two")
+  let s = await! f2
+  let n = await! f1
+  s <> show n
+} with async_handler
+"#;
+    check_result_string("async_futures_by_identity", src, "two1");
 }

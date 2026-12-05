@@ -1,11 +1,11 @@
-#@ Lightweight async/await built on top of the Actor model.
+#@ Lightweight async/await: each `async` call runs in its own BEAM process.
 module Std.Async
 
 import Std.Base (Show, Debug, Ord, Semigroup, Enum)
 
-import Std.Actor (Process, Actor)
-
-opaque type Future a = Future(Pid a)
+#@ The result of a computation running in another process.
+#@ At runtime this is the Erlang reference the result is sent back under.
+opaque type Future a = Future(a)
 
 #@ Async effect for spawning concurrent computations and awaiting their results.
 pub effect Async {
@@ -13,21 +13,17 @@ pub effect Async {
   fun await : (future: Future a) -> a
 }
 
-#@ Default handler for Async that spawns an actor per async call.
-pub handler async_handler for Async needs {Process, Actor a} {
-  async f = {
-    let caller = self! ()
-    let pid = spawn! (fun () -> {
-      let result = f ()
-      send! caller result
-    })
-    resume Future pid
-  }
-  await _future = {
-    receive {
-      value -> resume value
-    }
-  }
+@external("erlang", "std_async_bridge", "start")
+fun start : (f: Unit -> a) -> Future a
+
+@external("erlang", "std_async_bridge", "wait")
+fun wait : (future: Future a) -> a
+
+#@ Default handler for Async that spawns a process per async call. Awaiting
+#@ a future blocks until that future's result arrives.
+pub handler async_handler for Async {
+  async f = resume (start f)
+  await future = resume (wait future)
 }
 
 #@ Awaits all futures in order and collects the results into a list.

@@ -320,6 +320,22 @@ counts the same. Variables that stand for the trait's or the effect's own
 parameters are exempt: `impl Run String for T` and `handler h for Scope
 String` say what they are, and callers agree by the ordinary rules.
 
+#### An operation's own type variables in a handler arm
+
+The same holds for every type variable of an operation's signature, not only
+effect arguments: `a` in `fun pick : List a -> a` is chosen by each perform, so
+`pick xs = resume 1` (which only works when `a` is `Int`) is rejected, as is
+`fail _ = resume 0` for `Std.Fail`'s `fail : e -> a`. After the arm's body is
+inferred, each such variable must still be a variable, distinct from the
+others, and must not occur in what outlives the arm: the environment the arm
+was checked in, the answer type, the effects the arm performs or handles, and
+what `resume` performs (`op_sig_type_vars`, `vars_outside_arm`,
+`check_op_type_vars_abstract`). The effect's own parameters are exempt, as
+above. A handler declaration or handler value gives each arm fresh copies of
+the operation's variables (constrained ones excepted, since dictionaries are
+named after them), so a handler for the same operation nested inside an arm
+does not see the enclosing arm's variables as its own.
+
 ### Handler Effect Subtraction
 
 `with` blocks are desugared early into nested handlers. For example:
@@ -443,7 +459,7 @@ against the declared signatures.
 - `typechecker/handlers.rs` -- `infer_with`/`infer_with_inner`, `resolve_handled_effect_entries` (which application a `with` handles, and the open-tail rule), handler subtraction
 - `typechecker/check_decl.rs` -- `collect_annotations` (builds EffectRow on innermost arrow), `check_fun_clauses` (body effect check and forwarding requirements), `innermost_effect_row` helper
 - `typechecker/check_traits.rs` -- impl body effect checking, trait method capability bounds, per-method impl effect collection
-- `typechecker/unify.rs` -- `unify_effect_rows` (row matching, tail binding), `normalize_row` / `bind_row_checked` / `merge_rows` (one application per family), `check_rigid_row_vars_abstract`, `check_effect_arg_vars_abstract`
+- `typechecker/unify.rs` -- `unify_effect_rows` (row matching, tail binding), `normalize_row` / `bind_row_checked` / `merge_rows` (one application per family), `check_rigid_row_vars_abstract`, `check_effect_arg_vars_abstract`, `check_op_type_vars_abstract`
 - `typechecker/effect_family_tests.rs` -- tests for the family rule and the handler/open-tail rule
 
 ### EffectMeta

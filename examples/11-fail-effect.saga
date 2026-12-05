@@ -16,9 +16,11 @@ handler to_result for Fail String {
   return v = Ok v
 }
 
-#@ Continues a failed call with a default value of 0
+#@ Answers a failed call with a default value of 0. It can't `resume 0`:
+#@ `fail` is declared as `e -> a`, so the code that called `fail!` may
+#@ expect any type back, not only `Int`.
 handler int_fallback for Fail String {
-  fail _ = resume 0
+  fail _ = 0
 }
 
 fun safe_div : (x: Int) -> (y: Int) -> Int needs {Fail String}
@@ -37,7 +39,7 @@ main () = {
   dbg $"b: {debug b}"
 
   let c = safe_div 10 0 with {
-    fail _ = resume 0
+    fail _ = 0
   }
   dbg $"c: {debug c}"
 
