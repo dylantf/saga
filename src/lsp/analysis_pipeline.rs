@@ -153,7 +153,10 @@ fn imported_error_location(
     let range = span_to_range(&span, &LineIndex::new(source), source);
     Some(DiagnosticRelatedInformation {
         location: Location { uri, range },
-        message: format!("{} error in module {}: {}", origin.kind, origin.module, origin.message),
+        message: format!(
+            "{} error in module {}: {}",
+            origin.kind, origin.module, origin.message
+        ),
     })
 }
 

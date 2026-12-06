@@ -43,7 +43,10 @@ impl<'a> Lowerer<'a> {
     /// no arguments that performs where it stands: an operation that takes
     /// no parameters (`number!`). An operation that takes parameters is,
     /// unapplied, a reference to it as a function value.
-    pub(super) fn nullary_operation<'e>(&self, expr: &'e Expr) -> Option<(&'e str, Option<&'e str>)> {
+    pub(super) fn nullary_operation<'e>(
+        &self,
+        expr: &'e Expr,
+    ) -> Option<(&'e str, Option<&'e str>)> {
         let ExprKind::EffectCall {
             name, qualifier, ..
         } = &expr.kind

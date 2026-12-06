@@ -356,11 +356,9 @@ pub(crate) fn is_effectful(expr: &Expr, leaf: &dyn Fn(&Expr) -> bool) -> bool {
         _ => leaf(expr),
     };
     is_leaf
-        || children(expr)
-            .into_iter()
-            .any(|(position, child)| {
-                matches!(position, Position::Operand | Position::Tail) && is_effectful(child, leaf)
-            })
+        || children(expr).into_iter().any(|(position, child)| {
+            matches!(position, Position::Operand | Position::Tail) && is_effectful(child, leaf)
+        })
 }
 
 /// An operand that is not a value.
@@ -562,7 +560,10 @@ mod tests {
 
     #[test]
     fn an_operand_that_computes_is_reported_even_when_pure() {
-        assert_eq!(violations("f x = g (h x)"), vec![("pure call", "pure call")]);
+        assert_eq!(
+            violations("f x = g (h x)"),
+            vec![("pure call", "pure call")]
+        );
         assert_eq!(
             violations("f x = g (x + 1)"),
             vec![("binary operator", "pure call")]

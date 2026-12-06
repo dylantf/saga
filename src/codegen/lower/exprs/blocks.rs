@@ -1,5 +1,5 @@
-use crate::ast::{Pat, Stmt};
 use super::ClauseGuard;
+use crate::ast::{Pat, Stmt};
 use crate::codegen::cerl::{CExpr, CLit, CPat};
 use crate::codegen::lower::util::*;
 use crate::codegen::lower::*;
@@ -110,8 +110,7 @@ impl<'a> Lowerer<'a> {
                 // The entry is scoped to the rest of this block: the previous
                 // entry for the name (an outer or top-level function) comes
                 // back once the block is lowered.
-                let fun_info =
-                    FunInfo::from_abi(callable_abi.clone(), param_absorbed_effects, 0);
+                let fun_info = FunInfo::from_abi(callable_abi.clone(), param_absorbed_effects, 0);
                 let shadowed_fun_info = self.fun_info.insert(fun_name.clone(), fun_info);
 
                 let has_effects = callable_abi.evidence.is_some();
@@ -197,7 +196,9 @@ impl<'a> Lowerer<'a> {
 
                 CExpr::LetRec(vec![(fun_name, arity, fun_body)], Box::new(rest_ce))
             }
-            [first, rest @ ..] => self.lower_statement(first, |this| this.lower_block_stmts(rest, k)),
+            [first, rest @ ..] => {
+                self.lower_statement(first, |this| this.lower_block_stmts(rest, k))
+            }
         }
     }
 

@@ -515,8 +515,7 @@ mod tests {
     fn apply_install_executes_the_abi_planned_strategy() {
         let source = EvidenceAbi::new(["Main.Fail"], true);
         let plan = source.plan_install("Main.Fail");
-        let entry =
-            build_evidence_entry("Main.Fail", vec![dummy_closure("Fail")], false);
+        let entry = build_evidence_entry("Main.Fail", vec![dummy_closure("Fail")], false);
         let CExpr::Call(module, function, args) =
             apply_install(CExpr::Var("_Evidence".to_string()), entry, &plan)
         else {

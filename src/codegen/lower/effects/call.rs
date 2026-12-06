@@ -132,9 +132,7 @@ impl<'a> Lowerer<'a> {
             // callback value (a named function, a variable) is wrapped in a
             // tagged closure that does the same before calling it.
             let ce = match tagged_callback_capture {
-                Some((captured, named_effects))
-                    if !matches!(arg.kind, ExprKind::Lambda { .. }) =>
-                {
+                Some((captured, named_effects)) if !matches!(arg.kind, ExprKind::Lambda { .. }) => {
                     self.overlay_callback_value(arg, ce, &captured, &named_effects)
                 }
                 _ => ce,

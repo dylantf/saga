@@ -337,10 +337,7 @@ pub fn build_stdlib() -> PathBuf {
             modules.insert(name.clone(), c);
         } else {
             let info = result.codegen_info().get(name).cloned().unwrap_or_default();
-            modules.insert(
-                name.clone(),
-                codegen::CompiledModule::metadata_only(info),
-            );
+            modules.insert(name.clone(), codegen::CompiledModule::metadata_only(info));
         }
     }
     let mut ctx = codegen::CodegenContext {
@@ -562,10 +559,7 @@ pub fn emit_program(
             modules.insert(name.clone(), compiled);
         } else {
             let info = result.codegen_info().get(name).cloned().unwrap_or_default();
-            modules.insert(
-                name.clone(),
-                codegen::CompiledModule::metadata_only(info),
-            );
+            modules.insert(name.clone(), codegen::CompiledModule::metadata_only(info));
         }
     }
     let mut ctx = codegen::CodegenContext {

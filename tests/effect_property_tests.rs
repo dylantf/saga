@@ -6474,7 +6474,12 @@ id2 x = x
 /// the wrapper itself performs after its parts)
 const OP_ORDER_WRAPPERS: &[(&str, &str, &str, &str)] = &[
     ("binop", "L - R", "-1", ""),
-    ("tuple", "case (L, R) {\n    (a, b) -> a * 10 + b\n  }", "12", ""),
+    (
+        "tuple",
+        "case (L, R) {\n    (a, b) -> a * 10 + b\n  }",
+        "12",
+        "",
+    ),
     (
         "ctor_args",
         "case P(L, R) {\n    P(a, b) -> a * 10 + b\n  }",
@@ -6509,12 +6514,7 @@ const OP_ORDER_WRAPPERS: &[(&str, &str, &str, &str)] = &[
     ("effectful_call_args", "fin2 (L) (R)", "12", "9"),
     ("param_call_args", "h (L) (R)", "12", "9"),
     ("operation_args", "sink! (L) (R)", "12", ""),
-    (
-        "nested_two_deep",
-        "(1 * (L + 0)) - (0 + id2 (R))",
-        "-1",
-        "",
-    ),
+    ("nested_two_deep", "(1 * (L + 0)) - (0 + id2 (R))", "-1", ""),
     (
         "nested_in_call_arg",
         "add2 (id2 (L + 0)) (0 + id2 (R))",
@@ -6568,11 +6568,7 @@ c{idx}_run () = c{idx} m fin2 n () with {{
                 Some(pos) => format!("{}A", &order[..pos]),
                 None => format!("{order}={value}"),
             };
-            cells.push((
-                format!("{wrapper}/{left}"),
-                format!("c{idx}_run"),
-                expected,
-            ));
+            cells.push((format!("{wrapper}/{left}"), format!("c{idx}_run"), expected));
             idx += 1;
         }
     }
@@ -6662,7 +6658,10 @@ panic_first () = panics () with { mark i = 1000 }
     let functions = vec!["order".to_string(), "panic_first".to_string()];
     let results = call_each_export("op_order_impure", src, &functions);
     assert_eq!(results.get("order").map(String::as_str), Some("13"));
-    assert_eq!(results.get("panic_first").map(String::as_str), Some("crash"));
+    assert_eq!(
+        results.get("panic_first").map(String::as_str),
+        Some("crash")
+    );
 }
 
 /// Shapes around the sibling lifting: a function head that is itself
@@ -8917,7 +8916,11 @@ result () = {
   }
 }
 "#;
-    check_result_string("awaiting_a_failed_async_task", src, "async task failed: boom");
+    check_result_string(
+        "awaiting_a_failed_async_task",
+        src,
+        "async task failed: boom",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -9095,7 +9098,8 @@ fn type_error_in_imported_module_is_located_in_that_module() {
 fn error_two_imports_deep_names_the_module_it_came_through() {
     let b = "module B\n\npub fun b : Int -> String\nb n = n + 1\n";
     let a = "module A\n\nimport B\n\npub fun a : Int -> String\na n = B.b n\n";
-    let main_src = "module Main\n\nimport A\n\npub fun result : Unit -> String\nresult () = A.a 1\n";
+    let main_src =
+        "module Main\n\nimport A\n\npub fun result : Unit -> String\nresult () = A.a 1\n";
     let d = cross_module_diagnostic(
         "nested_imported_type_error",
         &[("lib/A.saga", a), ("lib/deep/B.saga", b)],

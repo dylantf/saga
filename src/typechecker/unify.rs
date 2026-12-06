@@ -133,7 +133,9 @@ impl DirectShape {
                 Self::of(Some(else_branch)),
             ]),
             ExprKind::Case { arms, .. } => DirectShape::Branches(
-                arms.iter().map(|arm| Self::of(Some(&arm.node.body))).collect(),
+                arms.iter()
+                    .map(|arm| Self::of(Some(&arm.node.body)))
+                    .collect(),
             ),
             ExprKind::Block { stmts, .. } => match stmts.last().map(|s| &s.node) {
                 Some(Stmt::Expr(last)) => DirectShape::Branches(vec![Self::of(Some(last))]),
@@ -1987,11 +1989,7 @@ impl Checker {
     /// allowed contains what `resume` performs, say so: such a function
     /// resumes (or is the value of a `with` whose handler built it around
     /// `resume`), and resuming runs the rest of the handled computation.
-    fn resume_note(
-        &self,
-        actual: &EffectRow,
-        unexpected: &[super::EffectEntry],
-    ) -> Option<String> {
+    fn resume_note(&self, actual: &EffectRow, unexpected: &[super::EffectEntry]) -> Option<String> {
         let from_slack = actual
             .tail_var_ids()
             .into_iter()
@@ -2164,11 +2162,7 @@ impl Checker {
             collect_free_vars(&self.sub.apply(ty), &mut vars);
         }
         if let Some(row) = &self.resume_effects {
-            let row = Type::Fun(
-                Box::new(Type::unit()),
-                Box::new(Type::unit()),
-                row.clone(),
-            );
+            let row = Type::Fun(Box::new(Type::unit()), Box::new(Type::unit()), row.clone());
             collect_free_vars(&self.sub.apply(&row), &mut vars);
         }
         vars

@@ -6,9 +6,9 @@ use crate::codegen::call_effects;
 use crate::codegen::cerl::{CArm, CExpr, CFunDef, CLit, CModule, CPat};
 use crate::codegen::runtime_shape::{CallableAbi, EvidenceAbi};
 
+use super::exprs::ClauseGuard;
 use super::init::{PendingAnnotation, extract_external};
 use super::pats::lower_params;
-use super::exprs::ClauseGuard;
 use super::util::{self, cerl_call, core_var};
 use super::{EvidenceFrame, FunInfo, GeneratedHelperVariant, HoistedDictMethod, Lowerer};
 
@@ -235,11 +235,7 @@ impl<'a> Lowerer<'a> {
                 } => {
                     self.fun_info.insert(
                         name.clone(),
-                        FunInfo::from_abi(
-                            CallableAbi::pure(dict_params.len()),
-                            HashMap::new(),
-                            0,
-                        ),
+                        FunInfo::from_abi(CallableAbi::pure(dict_params.len()), HashMap::new(), 0),
                     );
                     dict_constructors.push((
                         name,

@@ -1191,9 +1191,10 @@ main () = {
                     Some(name.clone()),
                     effect_position::construct_name(value, &is_effect_call),
                 ),
-                Stmt::Let { value, .. } | Stmt::Expr(value) => {
-                    (None, effect_position::construct_name(value, &is_effect_call))
-                }
+                Stmt::Let { value, .. } | Stmt::Expr(value) => (
+                    None,
+                    effect_position::construct_name(value, &is_effect_call),
+                ),
                 Stmt::LetFun { .. } => (None, "local function"),
             })
             .collect()
@@ -1261,13 +1262,17 @@ main () = {
         let body = normalized_body("f x y = g x || y");
         assert_eq!(
             block_shape(&body),
-            vec![(Some("__anf0".to_string()), "pure call"), (None, "`&&`/`||`")]
+            vec![
+                (Some("__anf0".to_string()), "pure call"),
+                (None, "`&&`/`||`")
+            ]
         );
     }
 
     #[test]
     fn a_beam_guard_is_not_normalized_and_another_guard_is_its_own_scope() {
-        let src = "f x = case x {\n  y when y + 1 > 2 && y < 9 -> 1\n  y when g (h y) -> 2\n  _ -> 3\n}";
+        let src =
+            "f x = case x {\n  y when y + 1 > 2 && y < 9 -> 1\n  y when g (h y) -> 2\n  _ -> 3\n}";
         let body = normalized_body(src);
         assert_eq!(violations(&body), vec![]);
         let ExprKind::Case { arms, .. } = &body.kind else {
@@ -1278,7 +1283,10 @@ main () = {
         assert!(effect_position::is_guard_safe(guard(0)));
         assert_eq!(
             block_shape(guard(1)),
-            vec![(Some("__anf0".to_string()), "pure call"), (None, "pure call")]
+            vec![
+                (Some("__anf0".to_string()), "pure call"),
+                (None, "pure call")
+            ]
         );
     }
 

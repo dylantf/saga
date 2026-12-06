@@ -508,11 +508,7 @@ impl Checker {
                         // `needs`: here, what this computation leaves
                         // unhandled.
                         if handler_info.resume_row_closed {
-                            self.require_nothing_unhandled(
-                                &named.name,
-                                &remaining_effs,
-                                with_span,
-                            );
+                            self.require_nothing_unhandled(&named.name, &remaining_effs, with_span);
                         } else if let Some(Type::Var(resume_rest)) = handler_info
                             .resume_row
                             .and_then(|id| mapping.get(&id).cloned())
@@ -845,11 +841,7 @@ impl Checker {
                             self.vars_outside_arm(
                                 &saved_env,
                                 &types,
-                                &[
-                                    &arm_effs.effects,
-                                    &resume_effects.effects,
-                                    &handled_entries,
-                                ],
+                                &[&arm_effs.effects, &resume_effects.effects, &handled_entries],
                             )
                         },
                         &arm.op_name,
@@ -932,8 +924,11 @@ impl Checker {
         remaining: &EffectRow,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let mapping: std::collections::HashMap<u32, Type> =
-            info.forall.iter().map(|&id| (id, self.fresh_var())).collect();
+        let mapping: std::collections::HashMap<u32, Type> = info
+            .forall
+            .iter()
+            .map(|&id| (id, self.fresh_var()))
+            .collect();
         if let Some((param, ret)) = &info.return_type {
             let param = Self::replace_vars(param, &mapping);
             let ret = Self::replace_vars(ret, &mapping);
@@ -1121,7 +1116,11 @@ impl Checker {
         }
     }
 
-    pub(crate) fn new_slack(&mut self, kind: super::unify::Slack, with: crate::ast::NodeId) -> Type {
+    pub(crate) fn new_slack(
+        &mut self,
+        kind: super::unify::Slack,
+        with: crate::ast::NodeId,
+    ) -> Type {
         let var = self.fresh_var();
         if let Type::Var(id) = var {
             self.slack_rows.insert(id, (kind, with));

@@ -1675,7 +1675,11 @@ impl Checker {
             }
         }
         let mut out = Vec::new();
-        if go(self, expr, &mut out) { out } else { Vec::new() }
+        if go(self, expr, &mut out) {
+            out
+        } else {
+            Vec::new()
+        }
     }
 
     /// Build a minimal HandlerInfo from a Handler type.
@@ -1853,8 +1857,7 @@ impl Checker {
                     let ty = match inferred {
                         Ok(ty) => {
                             if let Some(ann) = annotation {
-                                if let Err(e) = self.coerce_to_annotation(&ty, ann, *span, value)
-                                {
+                                if let Err(e) = self.coerce_to_annotation(&ty, ann, *span, value) {
                                     errors.push(e);
                                     Type::Error
                                 } else {
@@ -1910,8 +1913,7 @@ impl Checker {
                         }
                         // `let assert` is the refutable form: it crashes when
                         // the pattern doesn't match.
-                        if !*assert
-                            && let Err(e) = self.check_let_pattern_irrefutable(pattern, &ty)
+                        if !*assert && let Err(e) = self.check_let_pattern_irrefutable(pattern, &ty)
                         {
                             errors.push(e);
                         }

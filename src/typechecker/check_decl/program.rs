@@ -970,7 +970,9 @@ impl Checker {
                     self.register_module_canonical_exports(&exports, module_name, None, None);
                 }
                 Err(errors) => {
-                    if let Some(exports) = self.modules.failed_module_exports.get(module_name).cloned() {
+                    if let Some(exports) =
+                        self.modules.failed_module_exports.get(module_name).cloned()
+                    {
                         self.register_module_canonical_exports(&exports, module_name, None, None);
                     }
                     self.add_import_errors(errors.0);

@@ -403,9 +403,10 @@ fn resuming_callback_carries_the_rest_of_the_computation() {
     let result = checker.to_result();
     let bool_ty = Type::bool();
     let list_int = Type::Con("Std.List.List".into(), vec![Type::int()]);
-    let callback = result.expr_types.values().find(|t| {
-        matches!(t, Type::Fun(param, ret, _) if **param == bool_ty && **ret == list_int)
-    });
+    let callback = result
+        .expr_types
+        .values()
+        .find(|t| matches!(t, Type::Fun(param, ret, _) if **param == bool_ty && **ret == list_int));
     let Some(Type::Fun(_, _, row)) = callback else {
         panic!("no `Bool -> List Int` lambda in the expression types");
     };
@@ -527,7 +528,11 @@ ok8 () = {{
     ));
     let ty = type_of(&checker, "make8");
     let rows = spine_rows(&ty);
-    assert_eq!(names(&rows[1]), vec!["Log"], "the state function logs: {ty:?}");
+    assert_eq!(
+        names(&rows[1]),
+        vec!["Log"],
+        "the state function logs: {ty:?}"
+    );
     rejected(
         &format!(
             "{make}
@@ -823,7 +828,10 @@ go make = {{
 }}
 "
         ),
-        &["handler 'collect' stores a function", "this one also performs {..e}"],
+        &[
+            "handler 'collect' stores a function",
+            "this one also performs {..e}",
+        ],
     );
     rejected(
         &format!(
@@ -836,7 +844,10 @@ go () = {{
 }}
 "
         ),
-        &["handler 'h' stores a function", "this one also performs {Stop}"],
+        &[
+            "handler 'h' stores a function",
+            "this one also performs {Stop}",
+        ],
     );
     rejected(
         &format!(
@@ -857,7 +868,10 @@ go c = {{
 }}
 "
         ),
-        &["handler 'h' stores a function", "this one also performs {Stop}"],
+        &[
+            "handler 'h' stores a function",
+            "this one also performs {Stop}",
+        ],
     );
 }
 
@@ -952,7 +966,10 @@ fun go : Unit -> Int needs {{Stop, Log}}
 go () = use_h noisy
 "
         ),
-        &["handler `noisy` cannot be used as a `Handler` value", "{Log}"],
+        &[
+            "handler `noisy` cannot be used as a `Handler` value",
+            "{Log}",
+        ],
     );
     rejected(
         &format!(

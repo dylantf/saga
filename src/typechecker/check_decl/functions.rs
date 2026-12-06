@@ -329,7 +329,9 @@ impl Checker {
 
         let declared_row = declared_effect_row
             .map(|row| self.sub.apply_effect_row(row))
-            .or_else(|| annotation.and_then(|ann| saturated_effect_row(&self.sub.apply(ann), arity)))
+            .or_else(|| {
+                annotation.and_then(|ann| saturated_effect_row(&self.sub.apply(ann), arity))
+            })
             .unwrap_or_else(EffectRow::empty);
 
         // The tails a function forwards to its caller: those of its declared
@@ -626,7 +628,9 @@ impl Checker {
         let mut fun_ty = result_ty;
         let effect_row = declared_effect_row
             .map(|row| self.sub.apply_effect_row(row))
-            .or_else(|| annotation.and_then(|ann| saturated_effect_row(&self.sub.apply(ann), arity)))
+            .or_else(|| {
+                annotation.and_then(|ann| saturated_effect_row(&self.sub.apply(ann), arity))
+            })
             .or_else(|| {
                 // A recursive call to a function whose type is still being
                 // inferred performs "whatever this function performs": that

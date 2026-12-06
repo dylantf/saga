@@ -146,8 +146,8 @@ pub fn cmd_check(file: Option<&str>) {
                 }
             }
             let result = checker.to_result();
-            let warning_count = result.warnings().len()
-                + print_project_module_warnings(&result, &project_root);
+            let warning_count =
+                result.warnings().len() + print_project_module_warnings(&result, &project_root);
             if warning_count > 0 {
                 eprintln!(
                     "{}",

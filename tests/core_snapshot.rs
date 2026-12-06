@@ -157,10 +157,14 @@ fn emit_library_modules(
     let prepared = ctx.prepare_emit();
     for name in names {
         let key = format!("{prefix}/{name}");
-        let (Some(compiled), Some(check_result)) =
-            (ctx.modules.get(name), result.module_check_results().get(name))
-        else {
-            out.insert(key, Emitted::Rejected("module was not compiled".to_string()));
+        let (Some(compiled), Some(check_result)) = (
+            ctx.modules.get(name),
+            result.module_check_results().get(name),
+        ) else {
+            out.insert(
+                key,
+                Emitted::Rejected("module was not compiled".to_string()),
+            );
             continue;
         };
         let emitted = guarded(|| {
@@ -377,9 +381,7 @@ fn emitted_core_erlang_matches_the_snapshot() {
     for (key, hash) in &actual {
         match expected.get(key) {
             None => problems.push(format!("new unit, not in the snapshot: {key}")),
-            Some(old) if old != hash => {
-                problems.push(format!("changed: {key} ({old} -> {hash})"))
-            }
+            Some(old) if old != hash => problems.push(format!("changed: {key} ({old} -> {hash})")),
             Some(_) => {}
         }
     }

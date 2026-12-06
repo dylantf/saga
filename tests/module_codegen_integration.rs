@@ -97,10 +97,7 @@ fn emit_from_program(
         } else {
             // Stub entry: codegen_info exists but no program/result (e.g. prelude-only modules)
             let info = result.codegen_info().get(name).cloned().unwrap_or_default();
-            modules.insert(
-                name.clone(),
-                codegen::CompiledModule::metadata_only(info),
-            );
+            modules.insert(name.clone(), codegen::CompiledModule::metadata_only(info));
         }
     }
     let mut ctx = codegen::CodegenContext {

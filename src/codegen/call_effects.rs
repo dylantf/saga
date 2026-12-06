@@ -589,7 +589,11 @@ impl<'a> Populator<'a> {
     /// type: `map f xs` with a pure `f` does not perform. With no recorded
     /// type the call counts as performing.
     fn call_performs(&self, node: &Expr) -> bool {
-        let Some(abi) = self.plan.call(node.id).and_then(CallEffectInfo::cps_call_abi) else {
+        let Some(abi) = self
+            .plan
+            .call(node.id)
+            .and_then(CallEffectInfo::cps_call_abi)
+        else {
             return false;
         };
         let Some(evidence) = &abi.evidence else {

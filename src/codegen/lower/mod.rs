@@ -1,5 +1,5 @@
-pub(crate) mod beam_interop;
 mod anf;
+pub(crate) mod beam_interop;
 mod build;
 mod builtins;
 mod calls;

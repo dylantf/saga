@@ -653,11 +653,7 @@ impl<'a> Lowerer<'a> {
                         .into_iter()
                         .map(|(idx, effs)| (idx, self.canonicalize_effects(effs)))
                         .collect();
-                    let fi = FunInfo::from_abi(
-                        callable_abi,
-                        param_absorbed,
-                        dict_param_count,
-                    );
+                    let fi = FunInfo::from_abi(callable_abi, param_absorbed, dict_param_count);
                     let alias_qualified = format!("{}.{}", mod_path.last().unwrap(), name);
                     self.fun_info.entry(alias_qualified).or_insert(fi.clone());
                     let canonical = format!("{}.{}", mod_name, name);
@@ -761,11 +757,7 @@ impl<'a> Lowerer<'a> {
                 .collect();
 
             let alias_qualified = format!("{}.{}", prefix, name);
-            let fi = FunInfo::from_abi(
-                callable_abi.clone(),
-                param_effs.clone(),
-                dict_param_count,
-            );
+            let fi = FunInfo::from_abi(callable_abi.clone(), param_effs.clone(), dict_param_count);
             self.fun_info.insert(alias_qualified, fi.clone());
             let canonical = format!("{}.{}", origin_mod, origin_name);
             self.fun_info.entry(canonical).or_insert(fi);

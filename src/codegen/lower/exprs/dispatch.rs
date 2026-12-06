@@ -41,7 +41,10 @@ impl<'a> Lowerer<'a> {
 
             let (type_name, default_size, unit) = resolve_bit_segment_meta(&seg.specs);
             let flags = resolve_bit_segment_flags(&seg.specs);
-            let size = seg.size.as_ref().map(|s| self.lower_operand(s, "a bit string"));
+            let size = seg
+                .size
+                .as_ref()
+                .map(|s| self.lower_operand(s, "a bit string"));
             let size_expr = resolve_bit_segment_size(size, &type_name, default_size);
 
             segs.push(CBinSeg::Segment {

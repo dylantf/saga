@@ -620,7 +620,7 @@ fn resolve_expr(
                             map.insert(expr.id, scoped_to_resolved(scoped));
                         }
                     }
-                }
+                },
             }
             // If locally bound or not in module scope -> not in map ->
             // lowerer treats as local variable (CExpr::Var).

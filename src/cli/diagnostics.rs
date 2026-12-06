@@ -151,8 +151,7 @@ pub fn print_project_module_warnings(
             let path = result.resolve_module_path(name)?;
             let relative = path.strip_prefix(project_root).ok()?;
             let first = relative.components().next()?.as_os_str();
-            (first != "deps" && first != "_build")
-                .then(|| (name.clone(), relative.to_path_buf()))
+            (first != "deps" && first != "_build").then(|| (name.clone(), relative.to_path_buf()))
         })
         .collect();
     modules.sort_by(|a, b| a.1.cmp(&b.1));

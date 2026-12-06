@@ -1069,18 +1069,12 @@ fn block_with_multiple_stmts() {
 
 #[test]
 fn trailing_comment_preserved() {
-    assert_eq!(
-        fmt80("x () = 42 # the answer"),
-        "x () = 42 # the answer\n"
-    );
+    assert_eq!(fmt80("x () = 42 # the answer"), "x () = 42 # the answer\n");
 }
 
 #[test]
 fn leading_comment_preserved() {
-    assert_eq!(
-        fmt80("# a comment\nx () = 42"),
-        "# a comment\nx () = 42\n"
-    );
+    assert_eq!(fmt80("# a comment\nx () = 42"), "# a comment\nx () = 42\n");
 }
 
 #[test]

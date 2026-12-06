@@ -681,7 +681,12 @@ pub fn record_freshened_ids(on: bool) {
 
 /// The `(old, new)` pairs recorded since the last call, in order.
 pub fn take_freshened_ids() -> Vec<(NodeId, NodeId)> {
-    FRESHENED.with(|f| f.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+    FRESHENED.with(|f| {
+        f.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
 }
 
 fn refresh(id: &mut NodeId) {

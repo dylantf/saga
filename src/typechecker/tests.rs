@@ -447,9 +447,10 @@ fn polymorphic_record_different_instantiations() {
 
 #[test]
 fn polymorphic_record_update() {
-    let checker =
-        check("record Box a { value: a }\nb () = Box { value: 42 }\nb2 () = { (b ()) | value: 99 }")
-            .unwrap();
+    let checker = check(
+        "record Box a { value: a }\nb () = Box { value: 42 }\nb2 () = { (b ()) | value: 99 }",
+    )
+    .unwrap();
     let ty = value_type(&checker, "b2");
     assert_eq!(ty, Type::Con("Box".into(), vec![Type::int()]));
 }
@@ -2665,7 +2666,9 @@ fn mismatch_messages_name_the_wanted_type_as_expected() {
         // An argument against its parameter.
         "fun g : String -> String\ng s = s\nfun f : Unit -> String\nf () = g 1",
     ] {
-        let err = check(src).err().unwrap_or_else(|| panic!("expected an error for:\n{src}"));
+        let err = check(src)
+            .err()
+            .unwrap_or_else(|| panic!("expected an error for:\n{src}"));
         assert_eq!(
             err.message, "type mismatch: expected String, got Int",
             "for:\n{src}"
@@ -2679,7 +2682,8 @@ fn let_with_a_refutable_pattern_needs_assert() {
         .err()
         .expect("expected type error");
     assert!(
-        err.message.contains("refutable pattern in let binding: not covered: Nothing"),
+        err.message
+            .contains("refutable pattern in let binding: not covered: Nothing"),
         "got: {}",
         err.message
     );
@@ -3279,7 +3283,11 @@ f xs = case xs {
         "expected non-exhaustive error, got: {}",
         err.message
     );
-    assert!(err.message.ends_with("missing _ :: _"), "got: {}", err.message);
+    assert!(
+        err.message.ends_with("missing _ :: _"),
+        "got: {}",
+        err.message
+    );
 }
 
 #[test]
@@ -9477,7 +9485,10 @@ impl Name for T {
 fun f : a -> a
 f x = 1",
     );
-    assert!(message.contains("the signature of `f` says `a`"), "{message}");
+    assert!(
+        message.contains("the signature of `f` says `a`"),
+        "{message}"
+    );
 }
 
 #[test]

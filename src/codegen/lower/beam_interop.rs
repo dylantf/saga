@@ -357,9 +357,9 @@ const BEAM_NATIVE_OPS: &[(&str, BeamNativeOp)] = &[
 
 /// Whether a BEAM-native op runs one of its arguments as a Saga callback.
 pub fn native_op_runs_callback(op_name: &str) -> bool {
-    BEAM_NATIVE_OPS
-        .iter()
-        .any(|(name, op)| *name == op_name && matches!(op.arg_transform, ArgTransform::WrapThunk(_)))
+    BEAM_NATIVE_OPS.iter().any(|(name, op)| {
+        *name == op_name && matches!(op.arg_transform, ArgTransform::WrapThunk(_))
+    })
 }
 
 /// Look up a BEAM-native op by name. Returns `(module, func, param_count)`.
