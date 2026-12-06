@@ -8,7 +8,7 @@ examples/05-records.saga 4c641163b7b260e9
 examples/06-lists.saga 11cc62edcf0dfe89
 examples/07-pattern-matching.saga c13fce220801d360
 examples/08-bst.saga b061fbb7fd580a8a
-examples/09-sorting.saga 07986aa12068c370
+examples/09-sorting.saga ba328e020982c333
 examples/10-log-effect.saga 2732ad1bde287a02
 examples/11-fail-effect.saga f6e921dfd6a4b246
 examples/12-effect-continuation.saga 56e3b9ea3711c823
@@ -20,7 +20,7 @@ examples/17-tuples.saga 70cc2338b8555945
 examples/18-destructuring.saga ab7e0e021551a960
 examples/19-string-interpolation.saga e396c439c742c2f6
 examples/20-validation-applicative.saga af8c3a642cbdf5b9
-examples/21-do-else.saga 13ba82a6bb5f4587
+examples/21-do-else.saga 4b9c8ba7e61049b7
 examples/22-dictionaries.saga 4875a01eb4ca7ff3
 examples/23-list-comprehensions.saga 16d5ec362aead386
 examples/24-double-shot-continuation.saga 710e8487cc891b81
@@ -177,8 +177,8 @@ tests/regressions/standalone/badarity-repro3.saga 1ef6dd53164b0679
 tests/regressions/standalone/badarity-repro4.saga 38a62c4c6d94d451
 tests/regressions/standalone/badarity-repro5.saga bef00eb86fdc7841
 tests/regressions/standalone/badarity-repro6.saga abbf55a2917e2cea
-tests/regressions/standalone/badarity-repro7.saga 7b4b2227ccfd9bdf
+tests/regressions/standalone/badarity-repro7.saga 3f151097a473a12c
 tests/regressions/standalone/handler-collapsing.saga 8e9658d8f8898e02
-tests/regressions/standalone/local-function-generalization.saga 5fa7350aec9ade30
-tests/regressions/standalone/same-trait-dictionary-order.saga 1865bd4400d0fe2f
+tests/regressions/standalone/local-function-generalization.saga 09deb03df96e3a02
+tests/regressions/standalone/same-trait-dictionary-order.saga 117e528cb4e04409
 tests/regressions/standalone/wrapped-effect-fn-constructor.saga fc37dfc56a9a5dde

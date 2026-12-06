@@ -187,8 +187,20 @@ differing at depth, an effectful function where a less effectful one is
 expected at a coercion position, and rows differing directly at a position
 that is not a coercion position. The spanless `unify` does not judge rows.
 
-Open rows (with a `..e` tail) are unaffected: a row variable is instantiated
-by unification at any depth.
+Open rows (with a `..e` tail) are instantiated by unification at any depth,
+with three exceptions at a coercion position, directly, where the rows are
+compared by inclusion (`subsume_rows`) instead of being made equal: a row
+holding a declared row variable (the caller chooses it), one created for
+`resume` (`slack_rows`), and a row variable of a callee whose arguments are
+being checked (`call_rows`). The last makes callbacks that share a row
+independent of each other: in `both (fun _ -> ()) (fun () -> reserve! 1)` with
+`both : (String -> Unit needs {..r}) -> (Unit -> String needs {..r}) -> ..`
+the pure callback does not fix `..r` to the empty row, and two callbacks may
+perform different effects, in either order. What an argument adds goes into
+the callee's row with room left for more (a fresh tail, itself a call row);
+once the call has been checked (`infer_app_chain_with_expected`), what is left
+open is closed to the empty row, unless the call's type or the environment
+still holds it (a partial application, a callback taken from a parameter).
 
 ### Absorption
 

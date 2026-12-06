@@ -9760,3 +9760,57 @@ grab () = release!
     )
     .unwrap();
 }
+
+/// Callbacks that share a callee's row may perform different effects, in
+/// either order: a pure one does not fix the row to empty, and a second
+/// effect is added to the first. The call performs all of them.
+#[test]
+fn callbacks_sharing_a_row_may_perform_different_effects() {
+    let prelude = "effect Inv {
+  fun reserve : Int -> String
+  fun release : String -> Unit
+}
+effect Log { fun log : String -> Unit }
+effect Saga {
+  fun step2 : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a needs {..r}
+}
+fun both : (undo: String -> Unit needs {..r}) -> (action: Unit -> String needs {..r}) -> String needs {..r}
+both undo action = {
+  let x = action ()
+  undo x
+  x
+}
+";
+    for (needs, body) in [
+        ("Inv", "both (fun _ -> ()) (fun () -> reserve! 1)"),
+        ("Inv", "both (fun s -> release! s) (fun () -> \"pure\")"),
+        ("Inv, Log", "both (fun s -> log! s) (fun () -> reserve! 1)"),
+        (
+            "Saga, Inv",
+            "step2! (fun () -> \"s\") (fun s -> release! s)",
+        ),
+    ] {
+        let src = format!("{prelude}fun go : Unit -> String needs {{{needs}}}\ngo () = {body}\n");
+        if let Err(err) = check(&src) {
+            panic!(
+                "`{body}` should be accepted with needs {{{needs}}}: {}",
+                err.message
+            );
+        }
+    }
+    // What the callbacks perform is still charged to the call.
+    let src = format!(
+        "{prelude}fun go : Unit -> String needs {{Inv}}\ngo () = both (fun s -> log! s) (fun () -> reserve! 1)\n"
+    );
+    let err = check(&src).err().expect("Log is not declared");
+    assert!(
+        err.message.contains("Log") && err.message.contains("not declared"),
+        "expected `go` to be rejected for using Log, got: {}",
+        err.message
+    );
+    // A pure call stays pure.
+    check(&format!(
+        "{prelude}fun go : Unit -> String\ngo () = both (fun _ -> ()) (fun () -> \"pure\")\n"
+    ))
+    .unwrap();
+}

@@ -450,10 +450,11 @@ impl Checker {
         }
 
         // At a coercion position, directly, a row involving a declared row
-        // variable or one created for `resume` is compared by inclusion
+        // variable, one created for `resume`, or a row variable of a callee
+        // whose arguments are being checked is compared by inclusion
         // (`subsume_rows`): equality would bind those variables to make the
-        // rows equal, pinning what the caller chooses or what resuming
-        // performs. Other rows are unified as equal, which is one way for the
+        // rows equal, pinning what the caller chooses, what resuming
+        // performs, or what the callee's other arguments may perform. Other rows are unified as equal, which is one way for the
         // inclusion to hold and keeps inference as it was.
         if let Some(actual_is_left) = self.direct_coercion()
             && (self.row_is_protected(&r1) || self.row_is_protected(&r2))
@@ -558,9 +559,9 @@ impl Checker {
     }
 
     fn row_is_protected(&self, row: &EffectRow) -> bool {
-        row.tail_var_ids()
-            .into_iter()
-            .any(|t| self.slack_rows.contains_key(&t) || self.is_rigid_tail(t))
+        row.tail_var_ids().into_iter().any(|t| {
+            self.slack_rows.contains_key(&t) || self.call_rows.contains(&t) || self.is_rigid_tail(t)
+        })
     }
 
     /// `actual ⊆ expected`, for rows already normalised and with the
@@ -568,8 +569,10 @@ impl Checker {
     /// the inclusion already holds (`{} ⊆ {..e}`, `{Stop} ⊆ {Stop, ..e}`).
     /// Otherwise what `actual` has beyond `expected` (named effects, and
     /// tails `expected` lacks) goes into one tail of `expected` that may
-    /// grow: one created for `resume`'s answer type, else `ρ_arm`, else an
-    /// inference variable; a declared row variable is never chosen. With no
+    /// grow: one created for `resume`'s answer type, else `ρ_arm`, else a
+    /// row variable of a callee whose arguments are being checked (which
+    /// keeps room for more), else an inference variable; a declared row
+    /// variable is never chosen. With no
     /// such tail, missing named effects are the coercion error, and each
     /// missing tail must fit in `expected` as it is: an inference variable
     /// is bound to it, a declared one to its named effects (closing it, which
@@ -607,6 +610,15 @@ impl Checker {
             candidates = of_kind(self, Slack::Arm);
         }
         if candidates.is_empty() {
+            // A callee's own row (or the room left in it) before a variable
+            // from elsewhere: the arguments of the call are what fill it.
+            candidates = expected_tails
+                .iter()
+                .copied()
+                .filter(|t| self.call_rows.contains(t))
+                .collect();
+        }
+        if candidates.is_empty() {
             candidates = expected_tails
                 .iter()
                 .copied()
@@ -620,6 +632,14 @@ impl Checker {
                 let rest = self.fresh_var();
                 if let Type::Var(id) = rest {
                     self.slack_rows.insert(id, slack);
+                }
+                tails.push(rest);
+            } else if self.call_rows.contains(&absorber) {
+                // A callee's row keeps room for what its other arguments
+                // perform.
+                let rest = self.fresh_var();
+                if let Type::Var(id) = rest {
+                    self.call_rows.insert(id);
                 }
                 tails.push(rest);
             }

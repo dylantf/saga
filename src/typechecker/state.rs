@@ -359,6 +359,12 @@ pub struct Checker {
     /// (see `unify::Slack`). A coercion that needs room in a row containing
     /// one widens it there rather than binding the row's other variables.
     pub(crate) slack_rows: HashMap<u32, (super::unify::Slack, NodeId)>,
+    /// Row variables of the callees whose arguments are being checked (and
+    /// the room left in them). An argument is compared with such a row by
+    /// inclusion, so a callback that performs less than another does not fix
+    /// the row they share; what is left of the row when the call has been
+    /// checked is closed (see `infer_app_chain_with_expected`).
+    pub(crate) call_rows: HashSet<u32>,
     /// Diagnostics collected during block inference (for multi-error reporting).
     pub(crate) collected_diagnostics: Vec<Diagnostic>,
     /// Whether `check_program_inner` got as far as registering every
