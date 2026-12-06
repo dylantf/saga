@@ -1,6 +1,6 @@
 use crate::ast::{BinOp, BitSegSpec, Expr, ExprKind, Lit, Pat};
 use crate::codegen::cerl::{BinSegFlags, BinSegSize, BinSegType, CBinSeg, CExpr, CLit, Endianness};
-use crate::typechecker::Type;
+use crate::typechecker::{EffectRow, Type};
 use std::collections::{BTreeSet, HashMap};
 
 /// Look up a constructor's mangled Erlang atom from the pre-computed table.
@@ -226,36 +226,90 @@ pub fn dict_param_count(constraints: &[(String, u32, Vec<crate::typechecker::Typ
         .count()
 }
 
-/// True if any effect row along the function arrow has an open tail
+/// How many arrows of `ty` a function of that type takes in one call: up to
+/// and including the first arrow that performs effects (its row has named
+/// effects or an open tail), and never fewer than `min_params`, the
+/// parameters its definition takes.
+///
+/// Arrows before the first effectful one perform nothing when applied, so a
+/// call may take them together. The arrows after it may not be merged into
+/// it: `Unit -> (Int -> Int) needs {E}` performs `E` when given `()`, and a
+/// function compiled to take both arguments would only run its body once the
+/// second arrived, under whatever handlers are in scope then. A definition
+/// that names more parameters (`f x y = ..` at that type) performs nothing
+/// until it has them all, so it may take them together.
+pub fn abi_arrow_count(ty: &Type, min_params: usize) -> usize {
+    let mut count = 0;
+    let mut current = ty;
+    while let Type::Fun(_, ret, row) = current {
+        count += 1;
+        if count >= min_params && (!row.effects.is_empty() || !row.tails.is_empty()) {
+            return count;
+        }
+        current = ret;
+    }
+    count
+}
+
+/// The arrows of `ty` a call takes (see [`abi_arrow_count`]), outermost
+/// first.
+fn abi_arrow_rows(ty: &Type, min_params: usize) -> impl Iterator<Item = &EffectRow> {
+    let count = abi_arrow_count(ty, min_params);
+    let mut current = ty;
+    std::iter::from_fn(move || match current {
+        Type::Fun(_, ret, row) => {
+            current = ret;
+            Some(row)
+        }
+        _ => None,
+    })
+    .take(count)
+}
+
+/// True if any effect row along the arrows a call takes has an open tail
 /// (`needs {Foo, ..e}`). Used by the call-effects pre-pass to distinguish
 /// `StaticOps` (closed-row callees, project at the call boundary) from
 /// `RowForwarded` (open-row callees, forward full evidence).
 pub fn has_open_effect_row(ty: &Type) -> bool {
-    let mut current = ty;
-    while let Type::Fun(_, ret, row) = current {
-        if !row.tails.is_empty() {
-            return true;
-        }
-        current = ret;
-    }
-    false
+    has_open_effect_row_min(ty, 0)
 }
 
-/// Derive base arity and effect names from a typechecker `Type`.
+/// [`has_open_effect_row`] for a definition of `min_params` parameters.
+pub fn has_open_effect_row_min(ty: &Type, min_params: usize) -> bool {
+    abi_arrow_rows(ty, min_params).any(|row| !row.tails.is_empty())
+}
+
+/// Derive base arity and effect names from a typechecker `Type`: the arrows
+/// a call takes (see [`abi_arrow_count`]) and the effects they perform.
 /// Returns `(base_param_count, sorted_effect_names)`.
 /// The expanded arity (for codegen) is: base + effects.len() + if effects is non-empty { 1 } else { 0 }.
 pub fn arity_and_effects_from_type(ty: &Type) -> (usize, Vec<String>) {
-    let mut arity = 0;
-    let mut effects = BTreeSet::new();
-    let mut current = ty;
-    while let Type::Fun(_param, ret, row) = current {
-        arity += 1;
-        for entry in &row.effects {
-            effects.insert(crate::typechecker::applied_effect_key(entry));
+    arity_and_effects_from_type_min(ty, 0)
+}
+
+/// [`arity_and_effects_from_type`] for a definition of `min_params`
+/// parameters.
+pub fn arity_and_effects_from_type_min(ty: &Type, min_params: usize) -> (usize, Vec<String>) {
+    let effects: BTreeSet<String> = abi_arrow_rows(ty, min_params)
+        .flat_map(|row| row.effects.iter())
+        .map(crate::typechecker::applied_effect_key)
+        .collect();
+    (
+        abi_arrow_count(ty, min_params),
+        effects.into_iter().collect(),
+    )
+}
+
+/// The parameters a top-level definition takes: its own, and those of the
+/// lambdas its body is made of (`f x = fun y -> ..` takes two).
+pub fn definition_param_count(params: &[Pat], body: &Expr) -> usize {
+    fn lambda_params(body: &Expr) -> usize {
+        match &body.kind {
+            ExprKind::Lambda { params, body, .. } => params.len() + lambda_params(body),
+            _ => 0,
         }
-        current = ret;
     }
-    (arity, effects.into_iter().collect())
+    params.len() + lambda_params(body)
 }
 
 /// Extract the handled effects' runtime keys from `Handler E` / `Handler E1 E2`.

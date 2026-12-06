@@ -1041,8 +1041,13 @@ fn build_imported_fun_scoped(
     scheme: &crate::typechecker::Scheme,
     info: &ModuleCodegenInfo,
 ) -> ScopedName {
-    let (arity, _) = crate::codegen::lower::util::arity_and_effects_from_type(&scheme.ty);
-    let abi = info.fun_abi(name).cloned().unwrap_or_else(|| {
+    let abi = info.fun_abi(name).cloned();
+    // An `@external`'s ABI covers its signature's parameters.
+    let arity = abi.as_ref().map_or_else(
+        || crate::codegen::lower::util::arity_and_effects_from_type(&scheme.ty).0,
+        |abi| abi.user_arity,
+    );
+    let abi = abi.unwrap_or_else(|| {
         assert!(
             !matches!(scheme.ty, crate::typechecker::Type::Fun(..)),
             "missing exported CallableAbi for '{}.{}'",

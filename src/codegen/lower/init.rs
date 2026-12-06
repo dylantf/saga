@@ -951,10 +951,11 @@ impl<'a> Lowerer<'a> {
                         param_absorbed_effects: HashMap::new(),
                     });
                 let origin_scheme = origin_schemes.get(name);
-                let mut base_arity = params.len() + count_lambda_params(body);
+                let source_params = params.len() + count_lambda_params(body);
+                let mut base_arity = source_params;
                 // Use annotation arity for eta-reduced functions (same fix as mod.rs)
                 if let Some(scheme) = origin_scheme {
-                    let declared = super::util::arity_and_effects_from_type(&scheme.ty).0;
+                    let declared = super::util::abi_arrow_count(&scheme.ty, source_params);
                     if declared > base_arity {
                         base_arity = declared;
                     }
@@ -964,7 +965,7 @@ impl<'a> Lowerer<'a> {
                     .unwrap_or(0);
                 let mut callable_abi = origin_scheme
                     .map(|scheme| {
-                        CallableAbi::from_scheme(scheme, |effects| {
+                        CallableAbi::from_scheme_min(scheme, source_params, |effects| {
                             self.canonicalize_effects(effects)
                         })
                     })

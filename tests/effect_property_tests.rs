@@ -9437,3 +9437,54 @@ result () = {
         714,
     );
 }
+
+/// A function whose type returns a function and performs effects on the
+/// first arrow (`Unit -> (Int -> Int) needs {Tick}`) runs its body when it
+/// is given `()`, under the handlers there. It used to be compiled to take
+/// the returned function's argument too, so `mk ()` only built a partial
+/// application: the body ran when the result was called, under the handlers
+/// in scope then (100, not 1). A definition naming more parameters than its
+/// first effectful arrow (`both x y`) performs nothing until it has them all,
+/// and still takes them in one call.
+#[test]
+fn a_call_returning_a_function_runs_the_body_where_it_is_made() {
+    let lib = r#"module Lib
+
+pub effect Tick { fun tick : Unit -> Int }
+
+pub fun mk : Unit -> (Int -> Int) needs {Tick}
+mk () = {
+  let base = tick! ()
+  fun n -> n + base
+}
+
+pub fun both : Int -> (Int -> Int needs {Tick}) needs {Tick}
+both x y = x + y + tick! ()
+"#;
+    let main_src = r#"module Main
+
+import Lib (Tick, mk, both)
+
+fun local_mk : Unit -> (Int -> Int) needs {Tick}
+local_mk () = {
+  let base = tick! ()
+  fun n -> n + base
+}
+
+pub fun result : Unit -> String
+result () = {
+  let f = mk () with { tick () = resume 1 }
+  let g = local_mk () with { tick () = resume 2 }
+  let a = f 10 with { tick () = resume 100 }
+  let b = g 10 with { tick () = resume 100 }
+  let c = (both 1 2) with { tick () = resume 1000 }
+  show a <> "," <> show b <> "," <> show c
+}
+"#;
+    check_cross_module(
+        "call_returning_function_runs_body_where_made",
+        &[("lib/Lib.saga", lib)],
+        main_src,
+        "11,12,1003",
+    );
+}

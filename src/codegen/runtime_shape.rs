@@ -305,14 +305,27 @@ impl CallableAbi {
 
     pub fn from_type(
         ty: &Type,
+        canonicalize_effects: impl FnMut(Vec<String>) -> Vec<String>,
+    ) -> Self {
+        Self::from_type_min(ty, 0, canonicalize_effects)
+    }
+
+    /// The ABI of a definition of `min_params` parameters at type `ty`: it
+    /// takes the arrows `util::abi_arrow_count` gives, and the effects of
+    /// those arrows.
+    pub fn from_type_min(
+        ty: &Type,
+        min_params: usize,
         mut canonicalize_effects: impl FnMut(Vec<String>) -> Vec<String>,
     ) -> Self {
         if !matches!(ty, Type::Fun(..)) {
             return Self::pure(0);
         }
-        let (user_arity, effects) = util::arity_and_effects_from_type(ty);
-        let evidence =
-            EvidenceAbi::new(canonicalize_effects(effects), util::has_open_effect_row(ty));
+        let (user_arity, effects) = util::arity_and_effects_from_type_min(ty, min_params);
+        let evidence = EvidenceAbi::new(
+            canonicalize_effects(effects),
+            util::has_open_effect_row_min(ty, min_params),
+        );
         if evidence.static_effects.is_empty() && !evidence.is_open_row {
             Self::pure(user_arity)
         } else {
@@ -327,7 +340,17 @@ impl CallableAbi {
         scheme: &Scheme,
         canonicalize_effects: impl FnMut(Vec<String>) -> Vec<String>,
     ) -> Self {
-        let mut abi = Self::from_type(&scheme.ty, canonicalize_effects);
+        Self::from_scheme_min(scheme, 0, canonicalize_effects)
+    }
+
+    /// [`Self::from_scheme`] for a definition of `min_params` parameters
+    /// (not counting dictionaries).
+    pub fn from_scheme_min(
+        scheme: &Scheme,
+        min_params: usize,
+        canonicalize_effects: impl FnMut(Vec<String>) -> Vec<String>,
+    ) -> Self {
+        let mut abi = Self::from_type_min(&scheme.ty, min_params, canonicalize_effects);
         abi.user_arity += util::dict_param_count(&scheme.constraints);
         abi
     }

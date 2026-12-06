@@ -549,6 +549,21 @@ of a callable:
 - `EvidenceReframePlan` is the single source-to-target slot mapping used by
   calls to named functions.
 
+A named function's user arity is the number of arrows of its type a call
+takes together (`util::abi_arrow_count`): up to and including the first arrow
+whose row performs something, and never fewer than the parameters its
+definition takes (its own and those of the lambdas its body is made of).
+Arrows before the first effectful one perform nothing, so taking them in one
+call changes nothing observable. The arrows after it may not be taken with it:
+`fun mk : Unit -> (Int -> Int) needs {E}` performs `E` when given `()`, so
+`mk ()` must run its body there, under the handlers there, and return the
+function; compiled to take both arguments, `mk ()` would build a partial
+application and run the body only when the result is called. A definition that
+names more parameters (`both x y = ..` at `Int -> (Int -> Int needs {E}) needs
+{F}`) performs nothing until it has them all and takes them together. The
+exported `CallableAbi` is computed by the defining module from its definitions
+(`codegen_info`), so importers agree with it.
+
 A named function's body indexes evidence using its declared `CallableAbi`,
 never the narrower set of effects that happened to be performed in that body.
 Handler insertion updates the runtime tuple and the compile-time

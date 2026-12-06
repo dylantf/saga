@@ -517,17 +517,43 @@ pub(super) fn collect_codegen_info(
             })
             .collect()
     };
+    // The parameters each definition takes, which its ABI covers at least
+    // (`util::abi_arrow_count`): an `@external` takes its signature's, a
+    // binding its own and those of the lambdas its body is made of.
+    let mut definition_params: HashMap<&str, usize> = HashMap::new();
+    for decl in program {
+        match decl {
+            Decl::FunBinding {
+                name, params, body, ..
+            } => {
+                definition_params.insert(
+                    name,
+                    crate::codegen::lower::util::definition_param_count(params, body),
+                );
+            }
+            Decl::FunSignature {
+                name,
+                params,
+                annotations,
+                ..
+            } if annotations.iter().any(|a| a.name == "external") => {
+                definition_params.insert(name, params.len());
+            }
+            _ => {}
+        }
+    }
+    let abi_of = |name: &str, scheme: &crate::typechecker::Scheme| {
+        crate::codegen::runtime_shape::CallableAbi::from_scheme_min(
+            scheme,
+            definition_params.get(name).copied().unwrap_or(0),
+            &canonicalize_effects,
+        )
+    };
     let mut fun_abis: HashMap<_, _> = exports
         .bindings
         .iter()
         .filter(|(_, scheme)| matches!(scheme.ty, Type::Fun(..)))
-        .map(|(name, scheme)| {
-            let abi = crate::codegen::runtime_shape::CallableAbi::from_scheme(
-                scheme,
-                &canonicalize_effects,
-            );
-            (name.clone(), abi)
-        })
+        .map(|(name, scheme)| (name.clone(), abi_of(name, scheme)))
         .collect();
     for decl in program {
         let name = match decl {
@@ -537,12 +563,9 @@ pub(super) fn collect_codegen_info(
         if let Some(scheme) = env.get(name)
             && matches!(scheme.ty, Type::Fun(..))
         {
-            fun_abis.entry(name.clone()).or_insert_with(|| {
-                crate::codegen::runtime_shape::CallableAbi::from_scheme(
-                    scheme,
-                    &canonicalize_effects,
-                )
-            });
+            fun_abis
+                .entry(name.clone())
+                .or_insert_with(|| abi_of(name, scheme));
         }
     }
 
