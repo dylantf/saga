@@ -217,12 +217,20 @@ fn render_fun_signature(out: &mut String, decl: &Decl) {
     // Render parameter types -> return type
     for (label, ty) in params {
         if label.is_empty() || label.starts_with('_') {
-            write!(out, "{} -> ", format_type_expr(ty)).unwrap();
+            write!(out, "{} -> ", format_arrow_param(ty)).unwrap();
         } else {
             write!(out, "({}: {}) -> ", label, format_type_expr(ty)).unwrap();
         }
     }
-    write!(out, "{}", format_type_expr(return_type)).unwrap();
+    write!(
+        out,
+        "{}",
+        format_arrow_result(
+            return_type,
+            !effects.is_empty() || !effect_row_var.is_empty()
+        )
+    )
+    .unwrap();
 
     // Effects
     write_needs_row(out, effects, effect_row_var);
@@ -386,12 +394,18 @@ fn render_effect_decl(out: &mut String, decl: &Decl) {
         write!(out, "  fun {} : ", op.node.name).unwrap();
         for (label, ty) in &op.node.params {
             if label.is_empty() || label.starts_with('_') {
-                write!(out, "{} -> ", format_type_expr(ty)).unwrap();
+                write!(out, "{} -> ", format_arrow_param(ty)).unwrap();
             } else {
                 write!(out, "({}: {}) -> ", label, format_type_expr(ty)).unwrap();
             }
         }
-        write!(out, "{}", format_type_expr(&op.node.return_type)).unwrap();
+        let own_needs = !op.node.effects.is_empty() || !op.node.effect_row_var.is_empty();
+        write!(
+            out,
+            "{}",
+            format_arrow_result(&op.node.return_type, own_needs)
+        )
+        .unwrap();
         write_needs_row(out, &op.node.effects, &op.node.effect_row_var);
         if !op.node.where_clause.is_empty() {
             let bounds: Vec<String> = op
@@ -496,12 +510,18 @@ fn render_trait_decl(out: &mut String, decl: &Decl) {
         write!(out, "  fun {} : ", m.node.name).unwrap();
         for (label, ty) in &m.node.params {
             if label.is_empty() || label.starts_with('_') {
-                write!(out, "{} -> ", format_type_expr(ty)).unwrap();
+                write!(out, "{} -> ", format_arrow_param(ty)).unwrap();
             } else {
                 write!(out, "({}: {}) -> ", label, format_type_expr(ty)).unwrap();
             }
         }
-        write!(out, "{}", format_type_expr(&m.node.return_type)).unwrap();
+        let own_needs = !m.node.effects.is_empty() || !m.node.effect_row_var.is_empty();
+        write!(
+            out,
+            "{}",
+            format_arrow_result(&m.node.return_type, own_needs)
+        )
+        .unwrap();
         write_needs_row(out, &m.node.effects, &m.node.effect_row_var);
         writeln!(out).unwrap();
     }
@@ -540,8 +560,13 @@ fn format_type_expr(ty: &TypeExpr) -> String {
             effect_row_var,
             ..
         } => {
-            let arrow = format!("{} -> {}", format_type_expr(from), format_type_expr(to));
-            if effects.is_empty() && effect_row_var.is_empty() {
+            let own_needs = !effects.is_empty() || !effect_row_var.is_empty();
+            let arrow = format!(
+                "{} -> {}",
+                format_arrow_param(from),
+                format_arrow_result(to, own_needs)
+            );
+            if !own_needs {
                 arrow
             } else {
                 let mut parts: Vec<String> = effects.iter().map(format_effect_ref).collect();
@@ -577,6 +602,27 @@ fn format_type_expr(ty: &TypeExpr) -> String {
                 parts.join(", ")
             )
         }
+    }
+}
+
+/// A parameter of an arrow: a function type is parenthesized, or its arrow
+/// would read as more parameters.
+fn format_arrow_param(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Arrow { .. } => format!("({})", format_type_expr(ty)),
+        _ => format_type_expr(ty),
+    }
+}
+
+/// The result of an arrow that is followed by `needs` of its own
+/// (`own_needs`): a function type or a handler type with its own `needs` is
+/// parenthesized, or that `needs` would read as theirs.
+fn format_arrow_result(ty: &TypeExpr, own_needs: bool) -> String {
+    match ty {
+        TypeExpr::Arrow { .. } | TypeExpr::HandlerNeeds { .. } if own_needs => {
+            format!("({})", format_type_expr(ty))
+        }
+        _ => format_type_expr(ty),
     }
 }
 
@@ -651,6 +697,44 @@ fn collect_tuple_args(ty: &TypeExpr) -> Option<Vec<&TypeExpr>> {
                 return Some(args);
             }
             _ => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(src: &str) -> String {
+        let tokens = Lexer::new(src).lex().expect("lex error");
+        let program = Parser::new(tokens).parse_program().expect("parse error");
+        render_module("M", &program)
+    }
+
+    /// A function-typed parameter keeps its parentheses, and so does a
+    /// function or handler result followed by `needs` of the signature.
+    #[test]
+    fn function_types_in_signatures_keep_their_parentheses() {
+        let out = render(
+            "module M
+pub effect Tx {
+  fun run : Int -> (Unit -> Int needs {..r}) -> Int needs {..r}
+}
+pub fun with_tx : Int -> (Unit -> Int needs {..r}) -> Int needs {Tx, ..r}
+with_tx n f = run! n f
+pub fun maker : Unit -> (Int -> Int) needs {Tx}
+maker () = fun n -> n
+pub fun apply : (Int -> Int -> Int) -> Int
+apply f = f 1 2
+",
+        );
+        for expected in [
+            "fun run : Int -> (Unit -> Int needs {..r}) -> Int needs {..r}",
+            "fun with_tx : Int -> (Unit -> Int needs {..r}) -> Int needs {Tx, ..r}",
+            "fun maker : Unit -> (Int -> Int) needs {Tx}",
+            "fun apply : (Int -> Int -> Int) -> Int",
+        ] {
+            assert!(out.contains(expected), "missing `{expected}` in:\n{out}");
         }
     }
 }
