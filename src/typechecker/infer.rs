@@ -174,6 +174,7 @@ impl Checker {
                 let env_lookup = self.env.get(&resolved_name);
                 if let Some(scheme) = env_lookup {
                     let scheme = scheme.clone();
+                    self.note_local_fun_self_ref(&resolved_name, node_id);
                     // Propagate effect type params from callee's annotations.
                     let effect_key = if self
                         .effect_meta
@@ -206,6 +207,7 @@ impl Checker {
                     }
                     let (ty, constraints) = self.instantiate(&scheme);
                     let ty = self.note_open_row_reference(name, ty, &constraints, span, node_id);
+                    self.note_call_constraint_order(node_id, &constraints);
                     for (trait_name, trait_ty, extra_types) in constraints {
                         self.trait_state.pending_constraints.push((
                             trait_name,
@@ -553,6 +555,7 @@ impl Checker {
                         let (ty, constraints) = self.instantiate(&scheme);
                         let ty =
                             self.note_open_row_reference(name, ty, &constraints, span, node_id);
+                        self.note_call_constraint_order(node_id, &constraints);
                         for (trait_name, trait_ty, extra_types) in constraints {
                             self.trait_state.pending_constraints.push((
                                 trait_name,
@@ -1928,8 +1931,7 @@ impl Checker {
                     let fun_id = *id;
                     let fun_name_span = *name_span;
                     let fun_span = *fun_span;
-                    type Clause<'a> = (&'a [Pat], &'a Option<Box<Expr>>, &'a Expr);
-                    let mut clauses: Vec<Clause> = Vec::new();
+                    let mut clauses: Vec<LocalFunClause> = Vec::new();
                     while i < stmts.len() {
                         if let Stmt::LetFun {
                             name: n,
@@ -1949,92 +1951,7 @@ impl Checker {
                         }
                     }
 
-                    let fun_ty = self.fresh_var();
-                    self.env.insert_with_def(
-                        fun_name.clone(),
-                        Scheme {
-                            forall: vec![],
-                            constraints: vec![],
-                            ty: fun_ty.clone(),
-                        },
-                        fun_id,
-                    );
-                    self.lsp.node_spans.insert(fun_id, fun_name_span);
-                    self.lsp.type_at_span.insert(fun_name_span, fun_ty.clone());
-                    self.lsp
-                        .definitions
-                        .push((fun_id, fun_name.clone(), fun_name_span));
-                    let arity = clauses[0].0.len();
-                    // Every clause shares one row variable on the innermost
-                    // arrow; it is bound once, after the loop, to the effects
-                    // of all clauses together (as `check_fun_clauses` does for
-                    // top-level functions). Pinning the row per clause would
-                    // type the function by its first clause alone.
-                    let clause_row = EffectRow {
-                        effects: vec![],
-                        tails: vec![self.fresh_var()],
-                    };
-                    let mut all_body_effs = EffectRow::empty();
-
-                    for (params, guard, body) in &clauses {
-                        if params.len() != arity {
-                            return Err(Diagnostic::error_at(
-                                fun_span,
-                                format!(
-                                    "clause for '{}' has {} parameters, expected {}",
-                                    fun_name,
-                                    params.len(),
-                                    arity
-                                ),
-                            ));
-                        }
-                        let saved_env = self.env.clone();
-                        let mut param_types = Vec::new();
-                        for pat in *params {
-                            let ty = self.fresh_var();
-                            self.bind_pattern(pat, &ty)?;
-                            param_types.push(ty);
-                        }
-                        if let Some(g) = guard {
-                            self.check_guard(g)?;
-                        }
-                        // Isolate body effects for local fun
-                        let saved_effs = self.save_effects();
-                        let body_ty = self.infer_expr(body)?;
-                        let body_effs = self.restore_effects(saved_effs);
-                        all_body_effs = self.merge_rows(&all_body_effs, &body_effs, body.span)?;
-                        // Build curried arrow with effects on innermost
-                        let mut clause_ty = body_ty;
-                        for (j, param_ty) in param_types.into_iter().rev().enumerate() {
-                            if j == 0 {
-                                clause_ty = Type::Fun(
-                                    Box::new(param_ty),
-                                    Box::new(clause_ty),
-                                    clause_row.clone(),
-                                );
-                            } else {
-                                clause_ty = Type::arrow(param_ty, clause_ty);
-                            }
-                        }
-                        self.unify_at(&fun_ty, &clause_ty, fun_span)?;
-                        self.env = saved_env;
-                    }
-
-                    // Close the shared row over what the clauses perform.
-                    // A recursive call performs the function's own row
-                    // variable, which adds nothing.
-                    let mut performed = self.normalize_row_at(&all_body_effs, fun_span)?;
-                    let own = self.spine_row_tails(&fun_ty);
-                    performed
-                        .tails
-                        .retain(|t| !matches!(t, Type::Var(id) if own.contains(id)));
-                    let closed_ty = with_row_on_arrow(self.sub.apply(&fun_ty), arity, performed);
-                    self.unify_at(&fun_ty, &closed_ty, fun_span)?;
-
-                    let mut scheme = self.generalize(&fun_ty);
-                    self.keep_constrained_row_vars_monomorphic(&mut scheme);
-                    self.record_type(fun_id, &fun_ty);
-                    self.env.insert(fun_name, scheme);
+                    self.infer_local_fun(&fun_name, fun_id, fun_name_span, fun_span, &clauses)?;
                     last_ty = Type::unit();
                     // Don't increment i -- the while loop already advanced it
                     continue;
@@ -2068,6 +1985,249 @@ impl Checker {
         } else {
             Ok(last_ty)
         }
+    }
+
+    /// Check a local function (`let f x = ...`): its clauses `clauses`,
+    /// consecutive in the block, under the name bound monomorphically, then
+    /// generalize it and bind it for the rest of the block.
+    fn infer_local_fun(
+        &mut self,
+        fun_name: &str,
+        fun_id: NodeId,
+        fun_name_span: Span,
+        fun_span: Span,
+        clauses: &[LocalFunClause],
+    ) -> Result<(), Diagnostic> {
+        // The function's own name is bound monomorphically while its clauses
+        // are checked (recursive calls use it at the one type), then
+        // generalized once they are done.
+        let outer_binding = self.env.get(fun_name).cloned();
+        self.local_fun_self_refs
+            .push((fun_name.to_string(), fun_id, Vec::new()));
+        let checked = self.infer_local_fun_type(fun_name, fun_id, fun_name_span, fun_span, clauses);
+        let self_refs = self
+            .local_fun_self_refs
+            .pop()
+            .map(|(_, _, refs)| refs)
+            .unwrap_or_default();
+        let fun_ty = checked?;
+
+        // Take the monomorphic self-binding out of the environment first:
+        // while it is there, every variable of the function's type is free in
+        // the environment and nothing would generalize.
+        match outer_binding {
+            Some(scheme) => self.env.insert(fun_name.to_string(), scheme),
+            None => self.env.remove(fun_name),
+        }
+        let scheme = self.let_binding_scheme(fun_name, fun_id, &fun_ty);
+        // A recursive call is at the function's own type variables, so it
+        // passes on the function's own dictionaries, in the scheme's order.
+        for node_id in self_refs {
+            for (trait_name, var, extras) in &scheme.constraints {
+                self.evidence.push(super::TraitEvidence {
+                    node_id,
+                    trait_name: trait_name.clone(),
+                    resolved_type: None,
+                    resolved_record_type: None,
+                    type_var_name: Some(format!("v{var}")),
+                    trait_type_args: extras.clone(),
+                    self_type: Type::Var(*var),
+                });
+            }
+        }
+        self.record_type(fun_id, &fun_ty);
+        self.env
+            .insert_with_def(fun_name.to_string(), scheme, fun_id);
+        Ok(())
+    }
+
+    /// Remember the order of a reference's instantiated constraints when one
+    /// trait occurs more than once among them (see `call_constraint_order`).
+    fn note_call_constraint_order(
+        &mut self,
+        node_id: NodeId,
+        constraints: &[(String, Type, Vec<Type>)],
+    ) {
+        let repeats_a_trait = constraints
+            .iter()
+            .enumerate()
+            .any(|(i, (t, _, _))| constraints[..i].iter().any(|(u, _, _)| u == t));
+        if repeats_a_trait {
+            self.call_constraint_order.insert(
+                node_id,
+                constraints
+                    .iter()
+                    .map(|(t, ty, _)| (t.clone(), ty.clone()))
+                    .collect(),
+            );
+        }
+    }
+
+    /// The evidence, with each call's evidence for a trait it needs more than
+    /// once put in the order of the callee's constraints (the order of its
+    /// dictionary parameters). Evidence is matched to a constraint by the
+    /// type it was resolved at; under the final substitution both are the
+    /// same type. Evidence that matches no constraint (for the parts of a
+    /// type, `Show a` under `Show (List a)`) keeps its place after them.
+    pub(crate) fn evidence_in_call_order(&self) -> Vec<super::TraitEvidence> {
+        let mut evidence = self.evidence.clone();
+        for (node_id, order) in &self.call_constraint_order {
+            let mut traits: Vec<&String> = Vec::new();
+            for (t, _) in order {
+                if !traits.contains(&t) {
+                    traits.push(t);
+                }
+            }
+            for trait_name in traits {
+                let wanted: Vec<Type> = order
+                    .iter()
+                    .filter(|(t, _)| t == trait_name)
+                    .map(|(_, ty)| self.sub.apply(ty))
+                    .collect();
+                if wanted.len() < 2 {
+                    continue;
+                }
+                let slots: Vec<usize> = evidence
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ev)| ev.node_id == *node_id && &ev.trait_name == trait_name)
+                    .map(|(i, _)| i)
+                    .collect();
+                let mut unused: Vec<usize> = slots.clone();
+                let mut ordered = Vec::new();
+                for ty in &wanted {
+                    let Some(pos) = unused
+                        .iter()
+                        .position(|&i| self.sub.apply(&evidence[i].self_type) == *ty)
+                    else {
+                        // Not every constraint has evidence (yet): leave
+                        // this call's order as it was recorded.
+                        ordered.clear();
+                        break;
+                    };
+                    ordered.push(unused.remove(pos));
+                }
+                if ordered.is_empty() {
+                    continue;
+                }
+                ordered.extend(unused);
+                let reordered: Vec<super::TraitEvidence> =
+                    ordered.iter().map(|&i| evidence[i].clone()).collect();
+                for (slot, ev) in slots.into_iter().zip(reordered) {
+                    evidence[slot] = ev;
+                }
+            }
+        }
+        evidence
+    }
+
+    /// Record `node_id`, a reference to `name`, if it is a recursive call of
+    /// a local function whose clauses are being checked: the name is bound
+    /// to that function (not shadowed by a parameter or a local `let`).
+    fn note_local_fun_self_ref(&mut self, name: &str, node_id: NodeId) {
+        let Some(def_id) = self.env.def_id(name) else {
+            return;
+        };
+        if let Some((_, _, refs)) = self
+            .local_fun_self_refs
+            .iter_mut()
+            .rev()
+            .find(|(n, id, _)| n == name && *id == def_id)
+        {
+            refs.push(node_id);
+        }
+    }
+
+    /// The type of a local function, from its clauses, with its effect row
+    /// closed. Its name stays bound to that type, unquantified.
+    fn infer_local_fun_type(
+        &mut self,
+        fun_name: &str,
+        fun_id: NodeId,
+        fun_name_span: Span,
+        fun_span: Span,
+        clauses: &[LocalFunClause],
+    ) -> Result<Type, Diagnostic> {
+        let fun_name = fun_name.to_string();
+        let fun_ty = self.fresh_var();
+        self.env.insert_with_def(
+            fun_name.clone(),
+            Scheme {
+                forall: vec![],
+                constraints: vec![],
+                ty: fun_ty.clone(),
+            },
+            fun_id,
+        );
+        self.lsp.node_spans.insert(fun_id, fun_name_span);
+        self.lsp.type_at_span.insert(fun_name_span, fun_ty.clone());
+        self.lsp
+            .definitions
+            .push((fun_id, fun_name.clone(), fun_name_span));
+        let arity = clauses[0].0.len();
+        // Every clause shares one row variable on the innermost
+        // arrow; it is bound once, after the loop, to the effects
+        // of all clauses together (as `check_fun_clauses` does for
+        // top-level functions). Pinning the row per clause would
+        // type the function by its first clause alone.
+        let clause_row = EffectRow {
+            effects: vec![],
+            tails: vec![self.fresh_var()],
+        };
+        let mut all_body_effs = EffectRow::empty();
+
+        for (params, guard, body) in clauses {
+            if params.len() != arity {
+                return Err(Diagnostic::error_at(
+                    fun_span,
+                    format!(
+                        "clause for '{}' has {} parameters, expected {}",
+                        fun_name,
+                        params.len(),
+                        arity
+                    ),
+                ));
+            }
+            let saved_env = self.env.clone();
+            let mut param_types = Vec::new();
+            for pat in *params {
+                let ty = self.fresh_var();
+                self.bind_pattern(pat, &ty)?;
+                param_types.push(ty);
+            }
+            if let Some(g) = guard {
+                self.check_guard(g)?;
+            }
+            // Isolate body effects for local fun
+            let saved_effs = self.save_effects();
+            let body_ty = self.infer_expr(body)?;
+            let body_effs = self.restore_effects(saved_effs);
+            all_body_effs = self.merge_rows(&all_body_effs, &body_effs, body.span)?;
+            // Build curried arrow with effects on innermost
+            let mut clause_ty = body_ty;
+            for (j, param_ty) in param_types.into_iter().rev().enumerate() {
+                if j == 0 {
+                    clause_ty =
+                        Type::Fun(Box::new(param_ty), Box::new(clause_ty), clause_row.clone());
+                } else {
+                    clause_ty = Type::arrow(param_ty, clause_ty);
+                }
+            }
+            self.unify_at(&fun_ty, &clause_ty, fun_span)?;
+            self.env = saved_env;
+        }
+
+        // Close the shared row over what the clauses perform.
+        // A recursive call performs the function's own row
+        // variable, which adds nothing.
+        let mut performed = self.normalize_row_at(&all_body_effs, fun_span)?;
+        let own = self.spine_row_tails(&fun_ty);
+        performed
+            .tails
+            .retain(|t| !matches!(t, Type::Var(id) if own.contains(id)));
+        let closed_ty = with_row_on_arrow(self.sub.apply(&fun_ty), arity, performed);
+        self.unify_at(&fun_ty, &closed_ty, fun_span)?;
+        Ok(fun_ty)
     }
 
     /// Type-variable IDs held rigid by an enclosing `where`-bound (resolved
@@ -2104,6 +2264,31 @@ impl Checker {
         ty: &Type,
         has_deferred_effects: bool,
     ) {
+        let scheme = self.let_binding_scheme(name, pat_id, ty);
+        let resolved_ty = self.sub.apply(ty);
+        let effects: HashSet<String> = super::effects_from_type(&resolved_ty);
+        self.env.insert_with_def(name.to_string(), scheme, pat_id);
+        if has_deferred_effects && !effects.is_empty() {
+            let mut sorted: Vec<String> = effects.into_iter().collect();
+            sorted.sort();
+            self.effect_meta
+                .known_let_bindings
+                .insert(name.to_string(), sorted);
+        }
+        self.lsp.node_spans.insert(pat_id, var_span);
+        self.record_type_at_span(var_span, ty);
+        self.lsp
+            .definitions
+            .push((pat_id, name.to_string(), var_span));
+    }
+
+    /// Generalize the type of a local binding (`let x = value` or a local
+    /// function `let f x = ...`) once its definition has been checked and
+    /// its own name is no longer in the environment. Trait constraints on
+    /// generalized variables move into the scheme; when they need
+    /// dictionaries, the binding is recorded in `let_dict_params` so the
+    /// elaborator gives it dictionary parameters.
+    fn let_binding_scheme(&mut self, name: &str, pat_id: NodeId, ty: &Type) -> Scheme {
         // An open-row trait method bound here without its impl being known
         // (`let f = decode`) keeps its effects as `..a` on the generalised
         // type, so each use of the binding is checked again.
@@ -2142,13 +2327,17 @@ impl Checker {
                             .constraints
                             .push((trait_name.clone(), id, extra_resolved));
                     }
+                    // Name the variable, so the use takes the dictionary
+                    // for it: with two variables needing the same trait
+                    // (`show a <> show b`), the trait alone is ambiguous.
                     self.evidence.push(super::TraitEvidence {
                         node_id: *node_id,
                         trait_name: trait_name.clone(),
                         resolved_type: None,
                         resolved_record_type: None,
-                        type_var_name: None,
+                        type_var_name: Some(format!("v{id}")),
                         trait_type_args: _trait_type_args.clone(),
+                        self_type: Type::Var(id),
                     });
                     return false;
                 }
@@ -2179,21 +2368,9 @@ impl Checker {
                 },
             );
         }
-
-        let resolved_ty = self.sub.apply(ty);
-        let effects: HashSet<String> = super::effects_from_type(&resolved_ty);
-        self.env.insert_with_def(name.to_string(), scheme, pat_id);
-        if has_deferred_effects && !effects.is_empty() {
-            let mut sorted: Vec<String> = effects.into_iter().collect();
-            sorted.sort();
-            self.effect_meta
-                .known_let_bindings
-                .insert(name.to_string(), sorted);
-        }
-        self.lsp.node_spans.insert(pat_id, var_span);
-        self.record_type_at_span(var_span, ty);
-        self.lsp
-            .definitions
-            .push((pat_id, name.to_string(), var_span));
+        scheme
     }
 }
+
+/// One clause of a local function: its parameters, guard and body.
+type LocalFunClause<'a> = (&'a [Pat], &'a Option<Box<Expr>>, &'a Expr);

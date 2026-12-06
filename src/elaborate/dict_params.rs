@@ -240,6 +240,49 @@ impl Elaborator {
     }
 
     /// Restore `current_dict_params` from a previous `setup_dict_params` call.
+    /// The dictionary parameters of a constrained local binding (`let f =
+    /// value` or the local function `let f x = ...`), identified by the
+    /// binding's own node so same-named bindings elsewhere don't match.
+    pub(crate) fn let_dict_params_for(&self, binding_id: NodeId) -> Option<Vec<(String, String)>> {
+        self.local_dict_params
+            .get(&binding_id)
+            .map(|info| info.params.clone())
+    }
+
+    /// The constrained local binding a reference refers to, if it refers to one.
+    pub(crate) fn local_dict_info(
+        &self,
+        usage_id: NodeId,
+    ) -> Option<&crate::typechecker::LetDictInfo> {
+        let binding_id = self.local_binding_of.get(&usage_id)?;
+        self.local_dict_params.get(binding_id)
+    }
+
+    /// Make a constrained local binding's dictionary parameters the current
+    /// ones (keeping the enclosing function's visible: the binding may call
+    /// helpers that need them) and return them as patterns, in order. The
+    /// caller restores the previous ones with `restore_dict_params`.
+    pub(crate) fn enter_let_dict_params(
+        &mut self,
+        dict_params: &[(String, String)],
+        span: Span,
+    ) -> Vec<Pat> {
+        let mut pats = Vec::new();
+        for (trait_name, type_var) in dict_params {
+            let param_name = crate::ast::dict_param_name(trait_name, type_var);
+            self.current_dict_params
+                .insert(trait_name.clone(), param_name.clone());
+            self.current_dict_params_by_var
+                .insert((trait_name.clone(), type_var.clone()), param_name.clone());
+            pats.push(Pat::Var {
+                id: NodeId::fresh(),
+                name: param_name,
+                span,
+            });
+        }
+        pats
+    }
+
     pub(crate) fn restore_dict_params(
         &mut self,
         saved: (HashMap<String, String>, HashMap<(String, String), String>),

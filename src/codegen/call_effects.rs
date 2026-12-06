@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{Decl, Expr, ExprKind, NodeId, Program, Stmt};
+use crate::ast::{Decl, Expr, ExprKind, NodeId, Pat, Program, Stmt};
 use crate::codegen::CodegenContext;
 use crate::codegen::lower::util;
 use crate::codegen::resolve::{ResolutionMap, ResolvedCodegenKind};
@@ -645,6 +645,7 @@ impl<'a> Populator<'a> {
             Stmt::LetFun {
                 id,
                 name,
+                params,
                 body,
                 guard,
                 ..
@@ -652,7 +653,7 @@ impl<'a> Populator<'a> {
                 // Mirror the lowerer: register the LetFun's signature into the
                 // top local fun frame BEFORE walking its body so recursive
                 // calls classify correctly.
-                if let Some(sig) = self.let_fun_sig(*id) {
+                if let Some(sig) = self.let_fun_sig(*id, params) {
                     self.plan.record_declaration(*id, sig.abi.clone());
                     if let Some(frame) = self.local_fun_sigs.last_mut() {
                         frame.insert(name.clone(), sig);
@@ -738,10 +739,7 @@ impl<'a> Populator<'a> {
                     return CallEffectInfo::pure();
                 }
                 let canonical = resolved.map(|resolved| resolved.canonical_name.clone());
-                let is_local_fun = self
-                    .local_fun_sigs
-                    .iter()
-                    .any(|frame| frame.contains_key(name));
+                let is_local_fun = self.is_local_fun(name);
                 let known_arity = (resolved.is_some() || is_local_fun)
                     .then(|| self.lookup_fun_sig(name, canonical.as_deref()))
                     .flatten()
@@ -960,14 +958,19 @@ impl<'a> Populator<'a> {
         // Prefer the per-call open-row signal (looked up by head NodeId) over
         // the FunSig-level flag, since FunSig keys may not capture every alias
         // for an imported function. The two should agree when both are set.
-        let is_open_row = self
-            .head_open_row
-            .get(&head_id)
-            .copied()
-            .unwrap_or_else(|| {
-                sig.abi.evidence.as_ref().is_some_and(EvidenceAbi::is_open)
-                    || resolved_cps_shape.is_some_and(|shape| shape.is_open())
-            });
+        // A local function is not in the module's environment that signal is
+        // read from: its own signature is the one that applies.
+        let sig_is_open = sig.abi.evidence.as_ref().is_some_and(EvidenceAbi::is_open);
+        let is_open_row = if self.is_local_fun(name) {
+            sig_is_open
+        } else {
+            self.head_open_row
+                .get(&head_id)
+                .copied()
+                .unwrap_or_else(|| {
+                    sig_is_open || resolved_cps_shape.is_some_and(|shape| shape.is_open())
+                })
+        };
         if effects.is_empty() && !is_open_row {
             return pure();
         }
@@ -985,6 +988,13 @@ impl<'a> Populator<'a> {
         };
 
         CallEffectInfo::cps(kind, user_arity)
+    }
+
+    /// Whether `name` is a local function (`let f x = ...`) in scope here.
+    fn is_local_fun(&self, name: &str) -> bool {
+        self.local_fun_sigs
+            .iter()
+            .any(|frame| frame.contains_key(name))
     }
 
     fn lookup_fun_sig(&self, name: &str, canonical_name: Option<&str>) -> Option<&FunSig> {
@@ -1007,8 +1017,12 @@ impl<'a> Populator<'a> {
         None
     }
 
-    fn let_fun_sig(&self, id: NodeId) -> Option<FunSig> {
-        let abi = self.callable_abi_from_type(self.node_type(id)?);
+    /// A local function's calling convention: its type's, plus the leading
+    /// dictionary parameters the elaborator gave a constrained one (which
+    /// its type does not show).
+    fn let_fun_sig(&self, id: NodeId, params: &[Pat]) -> Option<FunSig> {
+        let mut abi = self.callable_abi_from_type(self.node_type(id)?);
+        abi.user_arity += crate::ast::leading_dict_params(params);
         Some(FunSig { abi })
     }
 

@@ -857,6 +857,7 @@ impl Checker {
                                 .iter()
                                 .map(|t| self.sub.apply(t))
                                 .collect(),
+                            self_type: Type::Var(id),
                         });
                         continue;
                     }
@@ -896,6 +897,7 @@ impl Checker {
                                     .iter()
                                     .map(|t| self.sub.apply(t))
                                     .collect(),
+                                self_type: Type::Var(resolved_id),
                             });
                             continue;
                         }
@@ -943,6 +945,7 @@ impl Checker {
                             .iter()
                             .map(|t| self.sub.apply(t))
                             .collect(),
+                        self_type: Type::Var(id),
                     });
                     let resolved_extras = trait_type_arg_types
                         .iter()

@@ -290,6 +290,7 @@ impl Checker {
                                     resolved_record_type: None,
                                     type_var_name: None,
                                     trait_type_args: resolved_extra_types,
+                                    self_type: Type::Con(type_name.clone(), args.clone()),
                                 });
                                 // Push conditional constraints for type parameters
                                 if type_name == crate::typechecker::canonicalize_type_name("Tuple")
@@ -413,6 +414,7 @@ impl Checker {
                                 .iter()
                                 .map(|t| self.sub.apply(t))
                                 .collect(),
+                            self_type: Type::Var(*id),
                         });
                     }
                     Type::Fun(_, _, _) => {

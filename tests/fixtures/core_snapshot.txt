@@ -178,4 +178,6 @@ tests/regressions/standalone/badarity-repro5.saga bef00eb86fdc7841
 tests/regressions/standalone/badarity-repro6.saga abbf55a2917e2cea
 tests/regressions/standalone/badarity-repro7.saga 7b4b2227ccfd9bdf
 tests/regressions/standalone/handler-collapsing.saga 8e9658d8f8898e02
+tests/regressions/standalone/local-function-generalization.saga 5fa7350aec9ade30
+tests/regressions/standalone/same-trait-dictionary-order.saga 1865bd4400d0fe2f
 tests/regressions/standalone/wrapped-effect-fn-constructor.saga fc37dfc56a9a5dde

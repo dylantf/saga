@@ -1,0 +1,24 @@
+import Std.IO (console, println)
+
+# A function that needs one trait twice takes one dictionary per constraint,
+# in the order of its constraints. A call passes them in that order even when
+# one is known at the call (Int) and the other comes from the caller's own
+# constraint or a generalized `let`, which are resolved at different times.
+
+fun pair : a -> b -> String where {a: Show, b: Show}
+pair a b = show a <> "/" <> show b
+
+fun known_first : b -> String where {b: Show}
+known_first y = pair 1 y
+
+fun known_second : a -> String where {a: Show}
+known_second x = pair x True
+
+main () = {
+  println (known_first "z")
+  println (known_second "z")
+  let with_nine = pair 9
+  println (with_nine "z" <> " " <> with_nine False)
+  let both = fun a b -> show a <> "&" <> show b
+  println (both 1 "x" <> " " <> both True 2.5)
+} with console

@@ -17,7 +17,7 @@
 //! Shared free helpers, constants, and the `Elaborator` struct live here and are
 //! re-exported to the submodules via `use super::*`.
 
-pub(crate) use std::collections::{HashMap, HashSet};
+pub(crate) use std::collections::HashMap;
 
 pub(crate) use crate::ast::*;
 pub(crate) use crate::token::{Span, StringKind};
@@ -148,11 +148,14 @@ pub(crate) struct Elaborator {
     pub(crate) current_dict_params_by_var: HashMap<(String, String), String>,
     /// Erlang module name for this module (e.g. "animals"), used for dict name qualification
     pub(crate) erlang_module: String,
-    /// Arity of let-bound values with trait constraints (for eta-expansion)
-    pub(crate) let_binding_arities: HashMap<String, usize>,
-    /// Pat node IDs of let bindings that actually need dict wrapping.
-    /// Used to avoid wrapping same-named bindings in different scopes.
-    pub(crate) let_dict_pat_ids: HashMap<String, HashSet<crate::ast::NodeId>>,
+    /// Local bindings with trait constraints (`let f = value`, `let f x =
+    /// ...`), keyed by the binding's node: their dictionary parameters and
+    /// the arity of their value (for eta-expansion).
+    pub(crate) local_dict_params: HashMap<crate::ast::NodeId, crate::typechecker::LetDictInfo>,
+    /// The binding each reference to a local value refers to (usage node ->
+    /// binding node). Same-named bindings in different scopes, or a local
+    /// shadowing a top-level function, are told apart by it.
+    pub(crate) local_binding_of: HashMap<crate::ast::NodeId, crate::ast::NodeId>,
     /// Scope map values for canonical name bridging (user name -> canonical)
     pub(crate) scope_map_values: HashMap<String, String>,
     /// Scope map effects for canonical name bridging (user name -> canonical

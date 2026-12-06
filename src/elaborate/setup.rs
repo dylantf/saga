@@ -41,15 +41,16 @@ impl Elaborator {
         // (e.g. a parameter `value` shadowing a global
         // `value : a -> _ where {a: Pg}`). Matching it by bare name would wrap
         // the local with dict arguments and apply it like a function at runtime
-        // (`apply 18(dict)` → `{badfun,18}`). The only locals that legitimately
-        // carry call-site dicts are eta-expanded dict-parameterized
-        // let-bindings, which register their name in `let_dict_pat_ids`.
+        // (`apply 18(dict)` → `{badfun,18}`). The only locals that carry
+        // call-site dicts are constrained local bindings, found through the
+        // binding the reference refers to.
         if matches!(
             self.resolution.value(node_id),
             Some(ResolvedValue::Local { .. })
-        ) && !self.let_dict_pat_ids.contains_key(source_name)
-        {
-            return None;
+        ) {
+            return self
+                .local_dict_info(node_id)
+                .map(|info| info.params.clone());
         }
         if let Some(params) = self.fun_dict_params.get(source_name).cloned() {
             return Some(params);
@@ -156,22 +157,14 @@ impl Elaborator {
                     .or_insert(params);
             }
         }
-        // Merge let-binding dict params (from local let bindings with trait constraints).
-        // Keyed by (name, pat_id) to avoid collisions between same-named bindings
-        // in different scopes. We store the pat_id set so the elaborator can check
-        // whether a specific binding needs dict wrapping.
-        let mut let_binding_arities: HashMap<String, usize> = HashMap::new();
-        let mut let_dict_pat_ids: HashMap<String, HashSet<crate::ast::NodeId>> = HashMap::new();
-        for ((name, pat_id), info) in &result.let_dict_params {
-            inferred_dict_params
-                .entry(name.clone())
-                .or_insert_with(|| info.params.clone());
-            let_binding_arities.insert(name.clone(), info.value_arity);
-            let_dict_pat_ids
-                .entry(name.clone())
-                .or_default()
-                .insert(*pat_id);
-        }
+        // Local bindings with trait constraints, by the binding's own node:
+        // a name can be bound by several of them, and by top-level functions.
+        let local_dict_params: HashMap<crate::ast::NodeId, crate::typechecker::LetDictInfo> =
+            result
+                .let_dict_params
+                .iter()
+                .map(|((_, binding_id), info)| (*binding_id, info.clone()))
+                .collect();
 
         // Build evidence lookup by node ID
         let mut evidence_by_node: HashMap<crate::ast::NodeId, Vec<TraitEvidence>> = HashMap::new();
@@ -270,8 +263,8 @@ impl Elaborator {
             current_dict_params: HashMap::new(),
             current_dict_params_by_var: HashMap::new(),
             erlang_module,
-            let_binding_arities,
-            let_dict_pat_ids,
+            local_dict_params,
+            local_binding_of: result.references.clone(),
             scope_map_values: result.scope_map.values.clone(),
             scope_map_effects: result.scope_map.effects.clone(),
             resolution: result.resolution.clone(),

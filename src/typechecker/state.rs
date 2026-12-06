@@ -205,6 +205,11 @@ pub struct TraitEvidence {
     /// e.g. for `ConvertTo NOK`, this holds [Type::Con("NOK", [])].
     /// Empty for single-param traits.
     pub trait_type_args: Vec<Type>,
+    /// The type the constraint was on when it was resolved, as far as it was
+    /// known then. Once the module's substitution is final it identifies
+    /// which of a call's constraints this evidence is for (see
+    /// `Checker::evidence_in_call_order`).
+    pub self_type: Type,
 }
 
 /// Warnings deferred until after inference, when substitutions are complete.
@@ -330,6 +335,19 @@ pub struct Checker {
     /// Keyed by (name, pat_node_id) to avoid collisions between same-named
     /// bindings in different scopes (e.g. multiple test bodies).
     pub(crate) let_dict_params: HashMap<(String, NodeId), result::LetDictInfo>,
+    /// Local functions (`let f x = ...`) whose clauses are being checked,
+    /// innermost last: the function's name and id, and the references to it
+    /// from its own clauses. Those recursive calls use the function at its
+    /// one, not yet generalized, type, so once it is generalized they pass
+    /// on its own trait dictionaries (see `infer_block_stmts`).
+    pub(crate) local_fun_self_refs: Vec<(String, NodeId, Vec<NodeId>)>,
+    /// For a reference whose scheme needs one trait more than once
+    /// (`where {a: Show, b: Show}`): its constraints in the scheme's order,
+    /// as instantiated. The elaborator passes a call's dictionaries in the
+    /// order of its evidence, which is recorded in whatever order the
+    /// constraints are resolved; `evidence_in_call_order` puts it in this
+    /// order instead.
+    pub(crate) call_constraint_order: HashMap<NodeId, Vec<(String, Type)>>,
     /// Steps taken so far by the unification in progress (see
     /// `unify::UnifyStep`). Empty outside `unify`.
     pub(crate) unify_path: Vec<super::unify::UnifyStep>,

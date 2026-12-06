@@ -5373,10 +5373,10 @@ fn let_poly_used_at_two_instances_in_one_scope() {
     );
 }
 
-// A local function definition (`let run g = ...`) is not generalised at all:
-// it is checked against one monomorphic type, so each use below gets its own
-// definition. It is compiled like a named function, with a direct entry
-// point.
+// A local function definition (`let run g = ...`) is generalised like a
+// top-level function, over its effect row too, and compiled like one: a
+// direct entry point whose calling convention takes evidence because the row
+// is open. Calls at a pure instance still run it.
 #[test]
 fn let_poly_local_function_definition_at_pure_instance() {
     let src = repro_src(
@@ -5409,6 +5409,29 @@ result () = {
 "#,
     );
     check_result_int("let_poly_letfun_effectful", &src, 20);
+}
+
+#[test]
+fn let_poly_local_function_definition_used_at_two_instances() {
+    let src = repro_src(
+        r#"fun use_pure : ((Unit -> Int) -> Int) -> Int
+use_pure h = h (fun () -> 4)
+
+fun use_eff : ((Unit -> Int needs {Skip}) -> Int needs {Skip}) -> Int needs {Skip}
+use_eff h = h eff
+
+pub fun result : Unit -> Int
+result () = {
+  let run g = g ()
+  let a = run (fun () -> 1)
+  let b = run (fun () -> skip! ()) with { skip () = resume 10 }
+  let c = use_pure run
+  let d = use_eff run with { skip () = resume 100 }
+  a + b + c + d
+}
+"#,
+    );
+    check_result_int("let_poly_letfun_two_instances", &src, 115);
 }
 
 #[test]

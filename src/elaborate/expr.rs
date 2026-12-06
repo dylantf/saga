@@ -65,7 +65,8 @@ impl Elaborator {
                     if matches!(
                         self.resolution.value(node_id),
                         Some(ResolvedValue::Local { .. })
-                    ) && let Some(&value_arity) = self.let_binding_arities.get(name)
+                    ) && let Some(value_arity) =
+                        self.local_dict_info(node_id).map(|info| info.value_arity)
                         && value_arity > 0
                     {
                         let eta_params: Vec<Pat> = (0..value_arity)
@@ -421,157 +422,161 @@ impl Elaborator {
                 expr,
                 ExprKind::Block {
                     dangling_trivia: vec![],
-                    stmts: stmts
-                        .iter()
-                        .map(|ann| {
-                            let s = &ann.node;
-                            Annotated::bare(match s {
-                                Stmt::Let {
-                                    pattern,
-                                    annotation,
-                                    value,
-                                    assert,
-                                    span,
-                                } => {
-                                    // Check if this specific let binding has trait constraints.
-                                    // Use pat_id to distinguish same-named bindings in
-                                    // different scopes (e.g. `result` in multiple test bodies).
-                                    let dict_info = if let Pat::Var { name, id, .. } = pattern {
-                                        let is_this_binding = self
-                                            .let_dict_pat_ids
-                                            .get(name.as_str())
-                                            .is_some_and(|ids| ids.contains(id));
-                                        if is_this_binding {
-                                            self.fun_dict_params_for_callee(name, *id)
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    };
+                    stmts: {
+                        // The dictionary parameters of the local function
+                        // whose clauses are being elaborated: every clause of
+                        // a constrained `let f x = ...` takes them.
+                        let mut local_fun_dicts: Option<(String, Vec<(String, String)>)> = None;
+                        stmts
+                            .iter()
+                            .map(|ann| {
+                                let s = &ann.node;
+                                Annotated::bare(match s {
+                                    Stmt::Let {
+                                        pattern,
+                                        annotation,
+                                        value,
+                                        assert,
+                                        span,
+                                    } => {
+                                        local_fun_dicts = None;
+                                        let dict_info = match pattern {
+                                            Pat::Var { id, .. } => self.let_dict_params_for(*id),
+                                            _ => None,
+                                        };
 
-                                    if let Some(dict_param_info) = dict_info {
-                                        // Set up dict params for elaborating the value.
-                                        // Keep enclosing dicts visible: a constrained local
-                                        // binding may call helpers that also need the outer
-                                        // function's where-clause evidence.
-                                        // Eta-expand: `let f = value` becomes
-                                        // `let f = fun (dict, __arg) -> (elaborated_val)(__arg)`
-                                        // so the lowerer sees a single function of arity N+1.
+                                        if let Some(dict_param_info) = dict_info {
+                                            // Set up dict params for elaborating the value.
+                                            // Keep enclosing dicts visible: a constrained local
+                                            // binding may call helpers that also need the outer
+                                            // function's where-clause evidence.
+                                            // Eta-expand: `let f = value` becomes
+                                            // `let f = fun (dict, __arg) -> (elaborated_val)(__arg)`
+                                            // so the lowerer sees a single function of arity N+1.
+                                            let saved = (
+                                                self.current_dict_params.clone(),
+                                                self.current_dict_params_by_var.clone(),
+                                            );
+                                            let mut lambda_params =
+                                                self.enter_let_dict_params(&dict_param_info, *span);
+
+                                            let elab_value = self.elaborate_expr(value);
+
+                                            self.restore_dict_params(saved);
+
+                                            // Eta-expand with the correct arity
+                                            let arity = match pattern {
+                                                Pat::Var { id, .. } => self
+                                                    .local_dict_params
+                                                    .get(id)
+                                                    .map(|info| info.value_arity),
+                                                _ => None,
+                                            }
+                                            .unwrap_or(1);
+                                            // The eta parameters are made here, so they
+                                            // have no entry in the type table. They are
+                                            // only ever arguments; where the generic fold
+                                            // substitutes one for a typed parameter, the
+                                            // occurrence keeps that parameter's type.
+                                            let eta_params: Vec<String> = (0..arity)
+                                                .map(|i| format!("__let_arg{i}"))
+                                                .collect();
+                                            for p in &eta_params {
+                                                lambda_params.push(Pat::Var {
+                                                    id: NodeId::fresh(),
+                                                    name: p.clone(),
+                                                    span: *span,
+                                                });
+                                            }
+                                            // Apply the elaborated value to each eta param
+                                            let mut body = elab_value;
+                                            for p in &eta_params {
+                                                body = Expr::synth(
+                                                    *span,
+                                                    ExprKind::App {
+                                                        func: Box::new(body),
+                                                        arg: Box::new(Expr::synth(
+                                                            *span,
+                                                            ExprKind::Var { name: p.clone() },
+                                                        )),
+                                                    },
+                                                );
+                                            }
+                                            let wrapped = Expr::synth(
+                                                *span,
+                                                ExprKind::Lambda {
+                                                    params: lambda_params,
+                                                    body: Box::new(body),
+                                                },
+                                            );
+
+                                            Stmt::Let {
+                                                pattern: pattern.clone(),
+                                                annotation: annotation.clone(),
+                                                value: wrapped,
+                                                assert: *assert,
+                                                span: *span,
+                                            }
+                                        } else {
+                                            Stmt::Let {
+                                                pattern: pattern.clone(),
+                                                annotation: annotation.clone(),
+                                                value: self.elaborate_expr(value),
+                                                assert: *assert,
+                                                span: *span,
+                                            }
+                                        }
+                                    }
+                                    Stmt::LetFun {
+                                        id,
+                                        name,
+                                        name_span,
+                                        params,
+                                        guard,
+                                        body,
+                                        span,
+                                    } => {
+                                        // The first clause carries the function's
+                                        // id; the clauses after it, with the same
+                                        // name, belong to the same function.
+                                        if local_fun_dicts.as_ref().is_none_or(|(n, _)| n != name) {
+                                            local_fun_dicts = self
+                                                .let_dict_params_for(*id)
+                                                .map(|info| (name.clone(), info));
+                                        }
                                         let saved = (
                                             self.current_dict_params.clone(),
                                             self.current_dict_params_by_var.clone(),
                                         );
-                                        let mut lambda_params = Vec::new();
-
-                                        for (trait_name, type_var) in &dict_param_info {
-                                            let bare =
-                                                trait_name.rsplit('.').next().unwrap_or(trait_name);
-                                            let param_name =
-                                                format!("__dict_{}_{}", bare, type_var);
-                                            self.current_dict_params
-                                                .insert(trait_name.clone(), param_name.clone());
-                                            self.current_dict_params_by_var.insert(
-                                                (trait_name.clone(), type_var.clone()),
-                                                param_name.clone(),
-                                            );
-                                            lambda_params.push(Pat::Var {
-                                                id: NodeId::fresh(),
-                                                name: param_name,
-                                                span: *span,
-                                            });
+                                        let mut all_params = Vec::new();
+                                        if let Some((_, dict_info)) = &local_fun_dicts {
+                                            all_params =
+                                                self.enter_let_dict_params(dict_info, *span);
                                         }
-
-                                        let elab_value = self.elaborate_expr(value);
-
-                                        self.restore_dict_params(saved);
-
-                                        // Eta-expand with the correct arity
-                                        let let_name = if let Pat::Var { name: n, .. } = pattern {
-                                            n
-                                        } else {
-                                            ""
+                                        all_params.extend(params.iter().cloned());
+                                        let elaborated = Stmt::LetFun {
+                                            id: *id,
+                                            name: name.clone(),
+                                            name_span: *name_span,
+                                            params: all_params,
+                                            guard: guard
+                                                .as_ref()
+                                                .map(|g| Box::new(self.elaborate_expr(g))),
+                                            body: self.elaborate_expr(body),
+                                            span: *span,
                                         };
-                                        let arity = self
-                                            .let_binding_arities
-                                            .get(let_name)
-                                            .copied()
-                                            .unwrap_or(1);
-                                        // The eta parameters are made here, so they
-                                        // have no entry in the type table. They are
-                                        // only ever arguments; where the generic fold
-                                        // substitutes one for a typed parameter, the
-                                        // occurrence keeps that parameter's type.
-                                        let eta_params: Vec<String> =
-                                            (0..arity).map(|i| format!("__let_arg{i}")).collect();
-                                        for p in &eta_params {
-                                            lambda_params.push(Pat::Var {
-                                                id: NodeId::fresh(),
-                                                name: p.clone(),
-                                                span: *span,
-                                            });
-                                        }
-                                        // Apply the elaborated value to each eta param
-                                        let mut body = elab_value;
-                                        for p in &eta_params {
-                                            body = Expr::synth(
-                                                *span,
-                                                ExprKind::App {
-                                                    func: Box::new(body),
-                                                    arg: Box::new(Expr::synth(
-                                                        *span,
-                                                        ExprKind::Var { name: p.clone() },
-                                                    )),
-                                                },
-                                            );
-                                        }
-                                        let wrapped = Expr::synth(
-                                            *span,
-                                            ExprKind::Lambda {
-                                                params: lambda_params,
-                                                body: Box::new(body),
-                                            },
-                                        );
-
-                                        Stmt::Let {
-                                            pattern: pattern.clone(),
-                                            annotation: annotation.clone(),
-                                            value: wrapped,
-                                            assert: *assert,
-                                            span: *span,
-                                        }
-                                    } else {
-                                        Stmt::Let {
-                                            pattern: pattern.clone(),
-                                            annotation: annotation.clone(),
-                                            value: self.elaborate_expr(value),
-                                            assert: *assert,
-                                            span: *span,
-                                        }
+                                        self.restore_dict_params(saved);
+                                        elaborated
                                     }
-                                }
-                                Stmt::LetFun {
-                                    id,
-                                    name,
-                                    name_span,
-                                    params,
-                                    guard,
-                                    body,
-                                    span,
-                                } => Stmt::LetFun {
-                                    id: *id,
-                                    name: name.clone(),
-                                    name_span: *name_span,
-                                    params: params.clone(),
-                                    guard: guard.as_ref().map(|g| Box::new(self.elaborate_expr(g))),
-                                    body: self.elaborate_expr(body),
-                                    span: *span,
-                                },
 
-                                Stmt::Expr(e) => Stmt::Expr(self.elaborate_expr(e)),
+                                    Stmt::Expr(e) => {
+                                        local_fun_dicts = None;
+                                        Stmt::Expr(self.elaborate_expr(e))
+                                    }
+                                })
                             })
-                        })
-                        .collect(),
+                            .collect()
+                    },
                 },
             ),
 
