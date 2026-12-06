@@ -119,6 +119,7 @@ impl Checker {
             row_mode: unify::RowMode::Lenient,
             slack_rows: HashMap::new(),
             collected_diagnostics: Vec::new(),
+            declarations_registered: false,
             pending_warnings: Vec::new(),
             internal_handler_normalization_warnings: HashSet::new(),
             lsp: LspState::default(),
@@ -571,6 +572,7 @@ impl Checker {
         let parts: Vec<String> = module_name.split('.').map(|s| s.to_string()).collect();
         let span = crate::token::Span { start: 0, end: 0 };
         self.typecheck_import(&parts, None, None, span)
+            .map_err(|failure| failure.errors)
     }
 
     /// Load and cache a module by name without injecting its import scope.

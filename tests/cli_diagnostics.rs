@@ -176,15 +176,205 @@ fn errors_an_imported_module_collects_fail_its_import() {
             "imported_collected_error",
             &[
                 ("project.toml", BIN_TOML),
-                ("src/Main.saga", "module Main\nimport Lib\n\nmain () = dbg 1\n"),
+                (
+                    "src/Main.saga",
+                    "module Main\nimport Lib\n\nmain () = dbg 1\n",
+                ),
                 ("src/Lib.saga", lib),
             ],
         );
         let (ok, stderr) = saga(&root, &["check"]);
         let _ = std::fs::remove_dir_all(&root);
         assert!(!ok, "expected `{expected}`");
-        assert!(stderr.contains(expected), "expected `{expected}` in:\n{stderr}");
+        assert!(
+            stderr.contains(expected),
+            "expected `{expected}` in:\n{stderr}"
+        );
     }
+}
+
+/// The lines of `stderr` that start an error report.
+fn error_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.contains(" error at "))
+        .collect()
+}
+
+#[test]
+fn the_importing_module_is_checked_when_an_import_has_type_errors() {
+    // `Lib` and `Other` both import `Deep.Inner`: its error is shown once.
+    let root = project(
+        "importer_checked_after_type_errors",
+        &[
+            ("project.toml", BIN_TOML),
+            (
+                "src/Main.saga",
+                "module Main\nimport Lib\nimport Other\n\nmain () = {\n  let n : String = Lib.f 1\n  dbg (n <> Other.g True)\n}\n",
+            ),
+            (
+                "src/Lib.saga",
+                "module Lib\nimport Deep.Inner\n\npub fun f : Int -> Int\nf n = n + \"x\"\n\npub fun h : Int -> Bool\nh n = Deep.Inner.i n\n",
+            ),
+            (
+                "src/Deep/Inner.saga",
+                "module Deep.Inner\n\npub fun i : Int -> Bool\ni n = n\n",
+            ),
+            (
+                "src/Other.saga",
+                "module Other\nimport Deep.Inner\n\npub fun g : Bool -> String\ng b = if Deep.Inner.i 1 then \"y\" else 5\n",
+            ),
+        ],
+    );
+    let (ok, stderr) = saga(&root, &["check"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ok);
+    let mut errors = error_lines(&stderr);
+    errors.sort();
+    assert_eq!(
+        errors,
+        [
+            "Type error at src/Deep/Inner.saga:4:7: type mismatch: expected Bool, got Int",
+            "Type error at src/Lib.saga:5:7: type mismatch: expected Int, got String",
+            "Type error at src/Main.saga:6:3: type mismatch: expected String, got Int",
+            "Type error at src/Other.saga:5:7: type mismatch: expected String, got Int",
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn names_re_exported_by_a_module_with_errors_stay_importable() {
+    // `E` fails only because `E.M` has an error; what it re-exports from
+    // both `E.R` and `E.M` is still found, so `Main` gets no errors of its
+    // own about them.
+    let root = project(
+        "re_exports_of_a_failed_module",
+        &[
+            ("project.toml", BIN_TOML),
+            (
+                "src/Main.saga",
+                "module Main\nimport E (Req, mk, bad)\n\nmain () = {\n  let r : Req = mk 1\n  dbg (bad 2)\n}\n",
+            ),
+            (
+                "src/E.saga",
+                "module E\nimport E.R (pub ..)\nimport E.M (pub ..)\n",
+            ),
+            (
+                "src/E/R.saga",
+                "module E.R\n\npub type Req = Req Int\n\npub fun mk : Int -> Req\nmk n = Req n\n",
+            ),
+            (
+                "src/E/M.saga",
+                "module E.M\n\npub fun bad : Int -> Int\nbad n = n + \"x\"\n",
+            ),
+        ],
+    );
+    let (ok, stderr) = saga(&root, &["check"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ok);
+    assert_eq!(
+        error_lines(&stderr),
+        ["Type error at src/E/M.saga:4:9: type mismatch: expected Int, got String"],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_import_that_does_not_parse_stops_only_its_importer() {
+    // `Lib`'s names are unknown, so `Main` itself is not checked (its uses
+    // of them would all be errors), but its other import still is.
+    let root = project(
+        "import_that_does_not_parse",
+        &[
+            ("project.toml", BIN_TOML),
+            (
+                "src/Main.saga",
+                "module Main\nimport Lib\nimport Other\n\nmain () = dbg (Lib.f 1 + Other.g 2 + \"m\")\n",
+            ),
+            (
+                "src/Lib.saga",
+                "module Lib\n\npub fun f : Int -> Int\nf n = (n + ]\n",
+            ),
+            (
+                "src/Other.saga",
+                "module Other\n\npub fun g : Int -> Int\ng n = n + \"o\"\n",
+            ),
+        ],
+    );
+    let (ok, stderr) = saga(&root, &["check"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ok);
+    let mut errors = error_lines(&stderr);
+    errors.sort();
+    assert_eq!(
+        errors,
+        [
+            "Parse error at src/Lib.saga:4:12: expected expression, got RBracket",
+            "Type error at src/Other.saga:4:7: type mismatch: expected Int, got String",
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn every_module_of_an_import_cycle_reports_its_errors() {
+    // `A` and `B` import each other; `A` also has a failed `deriving`.
+    let root = project(
+        "import_cycle_errors",
+        &[
+            ("project.toml", BIN_TOML),
+            (
+                "src/Main.saga",
+                "module Main\nimport A\n\nmain () = dbg (A.a 1 + \"m\")\n",
+            ),
+            (
+                "src/A.saga",
+                "module A\nimport B\n\npub type T = X | Y deriving (Frobnicate)\n\npub fun a : Int -> Int\na n = B.b n + \"a\"\n\npub fun a2 : Int -> Int\na2 n = n\n",
+            ),
+            (
+                "src/B.saga",
+                "module B\nimport A\n\npub fun b : Int -> Int\nb n = A.a2 n + \"b\"\n",
+            ),
+        ],
+    );
+    let (ok, stderr) = saga(&root, &["check"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ok);
+    let mut errors = error_lines(&stderr);
+    errors.sort();
+    assert_eq!(
+        errors,
+        [
+            "Type error at src/A.saga:4:5: cannot derive `Frobnicate` for type `T`",
+            "Type error at src/A.saga:7:7: type mismatch: expected Int, got String",
+            "Type error at src/B.saga:5:7: type mismatch: expected Int, got String",
+            "Type error at src/Main.saga:4:16: type mismatch: expected Int, got String",
+        ],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_failed_deriving_in_the_entry_module_fails_the_check() {
+    let root = project(
+        "entry_module_deriving_error",
+        &[
+            ("project.toml", BIN_TOML),
+            (
+                "src/Main.saga",
+                "module Main\n\ntype T = X | Y deriving (Frobnicate)\n\nmain () = dbg 1\n",
+            ),
+        ],
+    );
+    let (ok, stderr) = saga(&root, &["check"]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ok, "{stderr}");
+    assert_eq!(
+        error_lines(&stderr),
+        ["Type error at src/Main.saga:3:1: cannot derive `Frobnicate` for type `T`"],
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -193,7 +383,10 @@ fn every_error_in_an_imported_module_is_shown() {
         "imported_module_all_errors",
         &[
             ("project.toml", BIN_TOML),
-            ("src/Main.saga", "module Main\nimport A\n\nmain () = dbg (A.a 1)\n"),
+            (
+                "src/Main.saga",
+                "module Main\nimport A\n\nmain () = dbg (A.a 1)\n",
+            ),
             (
                 "src/A.saga",
                 "module A\nimport Deep.B\n\npub fun a : Int -> Int\na n = Deep.B.c n\n",

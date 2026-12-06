@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{Checker, Diagnostic, ModuleErrors, Scheme};
+use super::{Checker, Diagnostic, ImportFailure, ModuleErrors, Scheme};
 use crate::token::Span;
 
 mod codegen_info;
@@ -76,7 +76,7 @@ impl Checker {
         alias: Option<&str>,
         exposing: Option<&crate::ast::Exposing>,
         span: Span,
-    ) -> Result<(), ModuleErrors> {
+    ) -> Result<(), ImportFailure> {
         let module_name = module_path.join(".");
         let prefix = alias
             .map(|a| a.to_string())
@@ -94,9 +94,43 @@ impl Checker {
             return Ok(());
         }
 
-        let exports = timed_import_phase(&module_name, "load_module", || {
+        self.modules.failed_module_exports.remove(&module_name);
+        let (exports, failed) = match timed_import_phase(&module_name, "load_module", || {
             self.load_module(module_path, span)
-        })?;
+        }) {
+            Ok(exports) => (exports, None),
+            Err(errors) => match self
+                .modules
+                .failed_module_exports
+                .get(&module_name)
+                .cloned()
+            {
+                Some(exports) => (exports, Some(errors)),
+                None => return Err(errors.into()),
+            },
+        };
+        let imported = self.import_module_names(&exports, &module_name, &prefix, exposing, span);
+        match failed {
+            None => Ok(imported?),
+            Some(mut errors) => {
+                errors.extend_unique(imported.err());
+                Err(ImportFailure {
+                    errors,
+                    names_imported: true,
+                })
+            }
+        }
+    }
+
+    /// Bring a loaded module's names into scope as `import` asks.
+    fn import_module_names(
+        &mut self,
+        exports: &Arc<ModuleExports>,
+        module_name: &str,
+        prefix: &str,
+        exposing: Option<&crate::ast::Exposing>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
         // Expand `(..)` to an explicit list of every public export so the rest
         // of the import pipeline can treat all-exposing imports as if they had
         // listed every name. This makes `(..)` equivalent by construction.
@@ -112,13 +146,7 @@ impl Checker {
             (Some(crate::ast::Exposing::All { .. }), Some(items)) => Some(items.as_slice()),
             (Some(crate::ast::Exposing::All { .. }), None) => unreachable!(),
         };
-        Ok(self.inject_exports(
-            exports.as_ref(),
-            &module_name,
-            &prefix,
-            exposing_items,
-            span,
-        )?)
+        self.inject_exports(exports.as_ref(), module_name, prefix, exposing_items, span)
     }
 
     /// Parse, typecheck, and cache a module without injecting it into the
@@ -206,12 +234,14 @@ impl Checker {
                             "module '{}' is private to its package and not listed in `expose`",
                             module_name
                         ),
-                    ).into());
+                    )
+                    .into());
                 }
                 return Err(Diagnostic::error_at(
                     span,
                     format!("unknown module '{}'", module_name),
-                ).into());
+                )
+                .into());
             }
             path
         };
@@ -277,7 +307,16 @@ impl Checker {
         };
         let mut program = timed_import_phase(&module_name, "lex_parse", || {
             let tokens = crate::lexer::Lexer::new(&source).lex().map_err(|e| {
-                in_module("lex", Diagnostic::error_at(Span { start: e.pos, end: e.pos + 1 }, e.message))
+                in_module(
+                    "lex",
+                    Diagnostic::error_at(
+                        Span {
+                            start: e.pos,
+                            end: e.pos + 1,
+                        },
+                        e.message,
+                    ),
+                )
             })?;
             crate::parser::Parser::new(tokens)
                 .parse_program()
@@ -296,14 +335,11 @@ impl Checker {
                 &mut cache,
             )
         });
+        // A `deriving` that fails adds no impl; the rest of the module is
+        // still checked, as the entry module is.
         let derive_errors = timed_import_phase(&module_name, "expand_derives", || {
             crate::derive::expand_derives(&mut program, &imported)
         });
-        if !derive_errors.is_empty() {
-            return Err(ModuleErrors(
-                derive_errors.into_iter().map(|e| in_module("type", e)).collect(),
-            ));
-        }
         timed_import_phase(&module_name, "desugar", || {
             crate::desugar::desugar_program(&mut program)
         });
@@ -363,12 +399,40 @@ impl Checker {
         mod_checker.modules.derive_summary_cache = Arc::clone(&self.modules.derive_summary_cache);
         mod_checker.current_module = Some(module_name.clone());
         // Every error in the module, not only the first.
-        let mut errors = mod_checker.check_program_inner(&mut program).err().unwrap_or_default();
+        let mut errors = derive_errors;
+        errors.extend(
+            mod_checker
+                .check_program_inner(&mut program)
+                .err()
+                .unwrap_or_default(),
+        );
         errors.extend(mod_checker.collected_errors());
         if !errors.is_empty() {
-            return Err(ModuleErrors(
-                errors.into_iter().map(|e| in_module("type", e)).collect(),
-            ));
+            self.modules.loading.remove(&module_name);
+            if mod_checker.next_var > self.next_var {
+                self.next_var = mod_checker.next_var;
+            }
+            // Its own names are usable when every declaration was registered:
+            // the errors are in what they define, not in what they are.
+            if mod_checker.declarations_registered {
+                let exports = Arc::new(ModuleExports::collect(&program, &mod_checker));
+                self.modules
+                    .failed_module_exports
+                    .insert(module_name.clone(), exports);
+            }
+            // The modules it imported that did load are fine to keep.
+            for (k, v) in std::mem::take(&mut mod_checker.modules.exports) {
+                self.modules.exports.entry(k).or_insert(v);
+            }
+            for (k, v) in std::mem::take(&mut mod_checker.modules.codegen_info) {
+                self.modules.codegen_info.entry(k).or_insert(v);
+            }
+            for (k, v) in std::mem::take(&mut mod_checker.modules.check_results) {
+                self.modules.check_results.entry(k).or_insert(v);
+            }
+            let mut module_errors = ModuleErrors(Vec::new());
+            module_errors.extend_unique(errors.into_iter().map(|e| in_module("type", e)));
+            return Err(module_errors);
         }
         if !is_builtin {
             mod_checker.finish_warnings();
@@ -517,6 +581,8 @@ impl Checker {
 
         let mut programs: std::collections::HashMap<String, crate::ast::Program> =
             std::collections::HashMap::new();
+        let mut derive_errors: std::collections::HashMap<String, Vec<Diagnostic>> =
+            std::collections::HashMap::new();
         let mut sources: std::collections::HashMap<String, (PathBuf, String)> =
             std::collections::HashMap::new();
         let module_map = self.modules.map.clone().ok_or_else(|| {
@@ -540,7 +606,16 @@ impl Checker {
                 Diagnostic::in_imported_module(span, kind, module_name, Some(path), &source, inner)
             };
             let tokens = crate::lexer::Lexer::new(&source).lex().map_err(|e| {
-                in_module("lex", Diagnostic::error_at(Span { start: e.pos, end: e.pos + 1 }, e.message))
+                in_module(
+                    "lex",
+                    Diagnostic::error_at(
+                        Span {
+                            start: e.pos,
+                            end: e.pos + 1,
+                        },
+                        e.message,
+                    ),
+                )
             })?;
             let mut program = crate::parser::Parser::new(tokens)
                 .parse_program()
@@ -559,12 +634,11 @@ impl Checker {
                     &mut cache,
                 )
             };
-            let derive_errors = crate::derive::expand_derives(&mut program, &imported);
-            if !derive_errors.is_empty() {
-                return Err(ModuleErrors(
-                    derive_errors.into_iter().map(|e| in_module("type", e)).collect(),
-                ));
-            }
+            // Reported with the module's other errors once it is checked.
+            derive_errors.insert(
+                module_name.clone(),
+                crate::derive::expand_derives(&mut program, &imported),
+            );
             crate::desugar::desugar_program(&mut program);
             self.modules
                 .programs
@@ -581,7 +655,11 @@ impl Checker {
             self.modules.loading.insert(module_name.clone());
         }
 
+        // Every module of the cycle is checked, so all their errors are
+        // reported, not only the first module's.
         let mut checked_modules = Vec::new();
+        let mut cycle_errors = ModuleErrors(Vec::new());
+        let mut all_registered = true;
         for module_name in modules {
             if self.modules.exports.contains_key(module_name) {
                 continue;
@@ -593,21 +671,28 @@ impl Checker {
             mod_checker.modules.active_scc_headers = Some(headers.clone());
             mod_checker.modules.loading = self.modules.loading.clone();
             mod_checker.current_module = Some(module_name.clone());
-            let mut errors = mod_checker.check_program_inner(&mut program).err().unwrap_or_default();
+            let mut errors = derive_errors.remove(module_name).unwrap_or_default();
+            errors.extend(
+                mod_checker
+                    .check_program_inner(&mut program)
+                    .err()
+                    .unwrap_or_default(),
+            );
             errors.extend(mod_checker.collected_errors());
             if !errors.is_empty() {
-                for module in modules {
-                    self.modules.loading.remove(module);
-                }
+                all_registered &= mod_checker.declarations_registered;
                 let (path, source) = &sources[module_name];
-                return Err(ModuleErrors::in_imported_module(
-                    span,
-                    "type",
-                    module_name,
-                    Some(path),
-                    source,
-                    errors,
-                ));
+                cycle_errors.extend_unique(
+                    ModuleErrors::in_imported_module(
+                        span,
+                        "type",
+                        module_name,
+                        Some(path),
+                        source,
+                        errors,
+                    )
+                    .0,
+                );
             }
 
             if mod_checker.next_var > self.next_var {
@@ -633,6 +718,32 @@ impl Checker {
             }
             mod_checker.finish_warnings();
             checked_modules.push((module_name.clone(), program, mod_checker));
+        }
+
+        if !cycle_errors.0.is_empty() {
+            for module in modules {
+                self.modules.loading.remove(module);
+            }
+            // As for a single module (see `load_module`): when every module of
+            // the cycle registered its declarations, their names stay usable.
+            if all_registered {
+                let mut exports = self.modules.exports.clone();
+                for _ in 0..=checked_modules.len() {
+                    for (module_name, program, mod_checker) in &mut checked_modules {
+                        mod_checker.modules.exports = exports.clone();
+                        let collected = ModuleExports::collect(program, mod_checker);
+                        exports.insert(module_name.clone(), Arc::new(collected));
+                    }
+                }
+                for (module_name, _, _) in &checked_modules {
+                    if let Some(e) = exports.get(module_name) {
+                        self.modules
+                            .failed_module_exports
+                            .insert(module_name.clone(), Arc::clone(e));
+                    }
+                }
+            }
+            return Err(cycle_errors);
         }
 
         for _ in 0..=checked_modules.len() {

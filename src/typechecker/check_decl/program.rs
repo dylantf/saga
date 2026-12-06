@@ -436,6 +436,8 @@ impl Checker {
         program: &mut [Decl],
     ) -> std::result::Result<(), Vec<Diagnostic>> {
         let initial_module = self.current_module.clone();
+        // A module checker starts as a copy of the prelude's, which got this far.
+        self.declarations_registered = false;
         timed_typecheck_phase(initial_module.as_deref(), "infer_current_module", || {
             // Infer current_module from the program's module declaration if not
             // already set by the caller. This ensures type name canonicalization
@@ -523,6 +525,7 @@ impl Checker {
         }) {
             self.collected_diagnostics.push(e);
         }
+        self.declarations_registered = true;
 
         // Main pass: group multi-clause function bindings, then check everything.
         // Collect errors instead of failing on the first one.
@@ -872,10 +875,19 @@ impl Checker {
     }
 
     /// Pass 2: Process imports (before impls so imported traits are available).
+    ///
+    /// Every import is processed, so the errors of each imported module are
+    /// reported. A module with errors whose names could still be imported (see
+    /// `failed_module_exports`) doesn't stop this one being checked: its
+    /// errors are collected and checking goes on. One that gave no names (it
+    /// doesn't exist, or doesn't lex or parse) does: checking this module
+    /// would only report every use of its names as unknown.
     pub(crate) fn process_imports(
         &mut self,
         program: &[Decl],
     ) -> std::result::Result<(), Vec<Diagnostic>> {
+        let mut errors = crate::typechecker::ModuleErrors(Vec::new());
+        let mut blocked = false;
         for decl in program {
             if let Decl::Import {
                 module_path,
@@ -887,13 +899,41 @@ impl Checker {
             {
                 let phase = format!("process_import:{}", module_path.join("."));
                 let current_module = self.current_module.clone();
-                timed_typecheck_phase(current_module.as_deref(), &phase, || {
-                    self.typecheck_import(module_path, alias.as_deref(), exposing.as_ref(), *span)
-                })
-                .map_err(|e| e.0)?;
+                if let Err(failure) =
+                    timed_typecheck_phase(current_module.as_deref(), &phase, || {
+                        self.typecheck_import(
+                            module_path,
+                            alias.as_deref(),
+                            exposing.as_ref(),
+                            *span,
+                        )
+                    })
+                {
+                    blocked |= !failure.names_imported;
+                    errors.extend_unique(failure.errors.0);
+                }
             }
         }
+        if blocked {
+            return Err(errors.0);
+        }
+        self.add_import_errors(errors.0);
         Ok(())
+    }
+
+    /// Collect errors from imported modules, leaving out ones already
+    /// collected: a module imported along two paths reports its errors on
+    /// both.
+    pub(crate) fn add_import_errors(&mut self, errors: Vec<Diagnostic>) {
+        for e in errors {
+            if !self
+                .collected_diagnostics
+                .iter()
+                .any(|seen| seen.is_same_error(&e))
+            {
+                self.collected_diagnostics.push(e);
+            }
+        }
     }
 
     /// For every module referenced via `Module.name` (canonical form) without
@@ -924,11 +964,17 @@ impl Checker {
             // load_module is idempotent — returns cached exports if already loaded.
             // register_module_canonical_exports uses entry().or_insert so it's
             // idempotent on the canonical-key side too.
+            self.modules.failed_module_exports.remove(module_name);
             match self.load_module(&path, *ref_span) {
                 Ok(exports) => {
                     self.register_module_canonical_exports(&exports, module_name, None, None);
                 }
-                Err(errors) => self.collected_diagnostics.extend(errors.0),
+                Err(errors) => {
+                    if let Some(exports) = self.modules.failed_module_exports.get(module_name).cloned() {
+                        self.register_module_canonical_exports(&exports, module_name, None, None);
+                    }
+                    self.add_import_errors(errors.0);
+                }
             }
         }
     }

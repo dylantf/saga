@@ -361,6 +361,10 @@ pub struct Checker {
     pub(crate) slack_rows: HashMap<u32, (super::unify::Slack, NodeId)>,
     /// Diagnostics collected during block inference (for multi-error reporting).
     pub(crate) collected_diagnostics: Vec<Diagnostic>,
+    /// Whether `check_program_inner` got as far as registering every
+    /// declaration of the module (types, functions, impls). Once it has, an
+    /// error later on leaves the module's exports usable by its importers.
+    pub(crate) declarations_registered: bool,
     /// Warnings deferred until after inference, when substitutions are complete.
     pub(crate) pending_warnings: Vec<PendingWarning>,
     /// Dedupes internal warnings when a non-canonical handler effect name is normalized.
@@ -712,6 +716,14 @@ pub struct ModuleContext {
     /// so a product exists in memory once no matter how many checkers or
     /// nested `CheckResult`s hold it.
     pub(crate) exports: HashMap<String, Arc<ModuleExports>>,
+    /// The exports of modules loaded with errors whose declarations were all
+    /// registered (type errors in function bodies, for example), as of their
+    /// last load. `typecheck_import` imports their names anyway, so the
+    /// importing module is still checked, and re-exports of them are found
+    /// here (see `loaded_exports`). Not a cache: a failed module is not put in
+    /// `exports`, so each load checks it (and reports its errors) again, and
+    /// replaces or removes its entry.
+    pub(crate) failed_module_exports: HashMap<String, Arc<ModuleExports>>,
     /// Cache of codegen-relevant info for each typechecked module.
     pub codegen_info: HashMap<String, Arc<ModuleCodegenInfo>>,
     /// Cache of parsed programs for each typechecked module.
@@ -763,4 +775,15 @@ pub(crate) struct InferScope {
 pub(crate) struct InferScopeResult {
     pub effect_cache: HashMap<String, HashMap<u32, Type>>,
     pub field_candidates: FieldCandidates,
+}
+
+impl ModuleContext {
+    /// The exports of a module this checker has loaded: from the cache, or,
+    /// for one loaded with errors whose names were still imported, as of
+    /// that load.
+    pub(crate) fn loaded_exports(&self, module: &str) -> Option<&Arc<ModuleExports>> {
+        self.exports
+            .get(module)
+            .or_else(|| self.failed_module_exports.get(module))
+    }
 }

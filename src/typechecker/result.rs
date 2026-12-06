@@ -584,6 +584,7 @@ impl ModuleContext {
             prelude_snapshot: None,
             base_trait_impls: self.base_trait_impls.clone(),
             loading: HashSet::new(),
+            failed_module_exports: HashMap::new(),
             active_scc_headers: None,
             registered_canonical: HashSet::new(),
             // Live build state, not part of the output snapshot: a fresh cache.
