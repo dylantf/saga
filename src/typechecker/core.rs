@@ -825,6 +825,22 @@ pub struct DiagnosticOrigin {
 }
 
 impl Diagnostic {
+    /// Whether `other` is the same error as this one: the same message at the
+    /// same place. An error in a module imported along two paths is reported
+    /// once for each; the path it was reached by doesn't count.
+    pub(crate) fn is_same_error(&self, other: &Diagnostic) -> bool {
+        match (&self.origin, &other.origin) {
+            (Some(a), Some(b)) => {
+                a.kind == b.kind
+                    && a.module == b.module
+                    && a.span == b.span
+                    && a.message == b.message
+            }
+            (None, None) => self.span == other.span && self.message == other.message,
+            _ => false,
+        }
+    }
+
     pub(crate) fn new(severity: Severity, message: impl Into<std::string::String>) -> Self {
         Diagnostic {
             severity,
@@ -946,6 +962,16 @@ impl From<Diagnostic> for ModuleErrors {
 }
 
 impl ModuleErrors {
+    /// Add `errors`, leaving out any already here (see
+    /// `Diagnostic::is_same_error`).
+    pub(crate) fn extend_unique(&mut self, errors: impl IntoIterator<Item = Diagnostic>) {
+        for e in errors {
+            if !self.0.iter().any(|seen| seen.is_same_error(&e)) {
+                self.0.push(e);
+            }
+        }
+    }
+
     /// The errors of `module`, imported at `import_span` (see
     /// `Diagnostic::in_imported_module`).
     pub(crate) fn in_imported_module(
@@ -972,6 +998,28 @@ impl ModuleErrors {
                 .map(|e| e.reached_through(import_span, module))
                 .collect(),
         )
+    }
+}
+
+/// Why an import failed, and whether the module's names were imported anyway
+/// (a module with errors whose declarations were all registered).
+pub(crate) struct ImportFailure {
+    pub errors: ModuleErrors,
+    pub names_imported: bool,
+}
+
+impl From<ModuleErrors> for ImportFailure {
+    fn from(errors: ModuleErrors) -> Self {
+        ImportFailure {
+            errors,
+            names_imported: false,
+        }
+    }
+}
+
+impl From<Diagnostic> for ImportFailure {
+    fn from(d: Diagnostic) -> Self {
+        ModuleErrors::from(d).into()
     }
 }
 

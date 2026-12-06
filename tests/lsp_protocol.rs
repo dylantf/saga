@@ -1944,9 +1944,13 @@ fn imported_module_errors_link_to_where_they_are() {
     let root = temp_project("imported-error-location");
     let main_path = root.join("src/Main.saga");
     let lib_path = root.join("src/Lib.saga");
-    std::fs::write(&lib_path, "module Lib\n\npub fun f : Int -> Int\nf n = n + \"x\"\n")
-        .expect("write lib module");
-    let main_source = "module Main\n\nimport Lib\n\nmain () = dbg (Lib.f 1)\n";
+    std::fs::write(
+        &lib_path,
+        "module Lib\n\npub fun f : Int -> Int\nf n = n + \"x\"\n",
+    )
+    .expect("write lib module");
+    // Main has an error of its own, reported along with Lib's.
+    let main_source = "module Main\n\nimport Lib\n\nmain () = dbg (Lib.f 1 + \"m\")\n";
     std::fs::write(&main_path, main_source).expect("write main module");
 
     let mut lsp = LspHarness::start();
@@ -1987,6 +1991,13 @@ fn imported_module_errors_link_to_where_they_are() {
             .as_str()
             .is_some_and(|m| m.starts_with("type error in module Lib: ")),
         "{related}"
+    );
+    assert!(
+        diagnostics.iter().any(|d| d["range"]["start"]["line"] == 4
+            && d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("expected Int, got String"))),
+        "expected Main's own error, got {diagnostics:?}"
     );
 }
 

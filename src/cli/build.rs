@@ -328,7 +328,9 @@ pub fn parse_and_typecheck_inner(
     for w in result.warnings() {
         print_tc_diagnostic(source, source_path, w);
     }
-    if result.has_errors() {
+    // A failed `deriving` is an error like any other, though the program
+    // around it is still checked.
+    if result.has_errors() || !derive_errors.is_empty() {
         for e in result.errors() {
             print_tc_diagnostic(source, source_path, e);
         }

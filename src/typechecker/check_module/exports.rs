@@ -543,7 +543,7 @@ fn collect_effectful_reexports(
     mut effectful_funs: HashSet<String>,
 ) -> HashSet<String> {
     for (module_name, item) in public_import_items(program, checker) {
-        let Some(exports) = checker.modules.exports.get(&module_name) else {
+        let Some(exports) = checker.modules.loaded_exports(&module_name) else {
             continue;
         };
         if exports.effectful_funs.contains(&item.name) {
@@ -562,7 +562,7 @@ fn collect_value_reexports(
     doc_comments: &mut HashMap<String, Vec<String>>,
 ) {
     for (module_name, item) in public_import_items(program, checker) {
-        let Some(exports) = checker.modules.exports.get(&module_name) else {
+        let Some(exports) = checker.modules.loaded_exports(&module_name) else {
             continue;
         };
         let origin_name = item.name.as_str();
@@ -614,7 +614,7 @@ fn collect_type_and_trait_reexports(
     doc_comments: &mut HashMap<String, Vec<String>>,
 ) {
     for (module_name, item) in public_import_items(program, checker) {
-        let Some(exports) = checker.modules.exports.get(&module_name) else {
+        let Some(exports) = checker.modules.loaded_exports(&module_name) else {
             continue;
         };
         let origin_name = item.name.as_str();
@@ -722,7 +722,7 @@ fn collect_effect_and_handler_reexports(
     doc_comments: &mut HashMap<String, Vec<String>>,
 ) {
     for (module_name, item) in public_import_items(program, checker) {
-        let Some(exports) = checker.modules.exports.get(&module_name) else {
+        let Some(exports) = checker.modules.loaded_exports(&module_name) else {
             continue;
         };
         let origin_name = item.name.as_str();
@@ -790,7 +790,7 @@ fn public_import_items<'a>(
                 );
             }
             Some(crate::ast::Exposing::All { public: true, .. }) => {
-                if let Some(exports) = checker.modules.exports.get(&module_name) {
+                if let Some(exports) = checker.modules.loaded_exports(&module_name) {
                     out.extend(
                         synthesize_all_exposed(exports, true)
                             .into_iter()
