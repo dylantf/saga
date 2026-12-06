@@ -8060,6 +8060,244 @@ call_under build = {{
     );
 }
 
+/// A state-passing function built under a handler of `Stop` that adds 1000
+/// and called under one that adds 1 (as in the test above), whose `Stop` is
+/// performed where the resumed computation does not suspend to its `with`:
+/// in the callback of an operation (performed in place), in `catch_panic`
+/// and in a `finally` cleanup (run sites), and in a process it spawns. Each
+/// went to the handler it was built under (1140 for 141; for the cleanup,
+/// whose `Stop` the caller's handler answers by aborting, 140 for 7000).
+#[test]
+fn what_a_resumption_performs_in_place_goes_to_the_handlers_where_it_is_resumed() {
+    let src = format!(
+        "{DELIMITED_PRELUDE}{RESUME_UNDER_LAMBDA_STATE}
+import Std.Process (catch_panic)
+import Std.Actor (Process, Actor, beam_actor)
+
+effect Res {{ fun acquire : Unit -> Int }}
+
+fun via_callback : Unit -> Int needs {{Stop, State, Scope}}
+via_callback () = {{
+  let s = get! ()
+  let t = scope! (fun () -> stop! s)
+  put! (s + t)
+  get! ()
+}}
+
+fun via_catch : Unit -> Int needs {{Stop, State}}
+via_catch () = {{
+  let s = get! ()
+  let t = case catch_panic (fun () -> stop! s) {{
+    Ok v -> v
+    Err _ -> 0
+  }}
+  put! (s + t)
+  get! ()
+}}
+
+fun via_finally : Unit -> Int needs {{Stop, State}}
+via_finally () = {{
+  let s = get! ()
+  let t = {{ acquire! () }} with {{
+    acquire () = {{ resume s }} finally {{ let _ = stop! 0; () }}
+  }}
+  put! (s + t)
+  get! ()
+}}
+
+fun via_spawn : Unit -> Int needs {{Stop, State, Process, Actor Int}}
+via_spawn () = {{
+  let s = get! ()
+  let me = self! ()
+  let _ = spawn! (fun () -> send! me (stop! s))
+  let t = receive {{ v -> v }}
+  put! (s + t)
+  get! ()
+}}
+
+fun build_callback : Unit -> (Int -> Int needs {{Stop, Scope}})
+build_callback () =
+  ((via_callback () with passing) with {{ scope f = resume (f ()) }}) with {{ stop i = resume (i + 1000) }}
+
+fun build_catch : Unit -> (Int -> Int needs {{Stop}})
+build_catch () = (via_catch () with passing) with {{ stop i = resume (i + 1000) }}
+
+fun build_finally : Unit -> (Int -> Int needs {{Stop}})
+build_finally () = (via_finally () with passing) with {{ stop i = resume (i + 1000) }}
+
+fun build_spawn : Unit -> (Int -> Int needs {{Stop, Process, Actor Int}}) needs {{Process, Actor Int}}
+build_spawn () = (via_spawn () with passing) with {{ stop i = resume (i + 1000) }}
+
+pub fun callback : Unit -> Int
+callback () =
+  {{ let f = build_callback (); f 20 + 100 }} with {{ stop i = resume (i + 1), scope f = resume (f ()) }}
+
+pub fun caught : Unit -> Int
+caught () = {{ let f = build_catch (); f 20 + 100 }} with {{ stop i = resume (i + 1) }}
+
+pub fun cleanup : Unit -> Int
+cleanup () =
+  {{ let f = build_finally (); f 20 + 100 }} with {{ stop i = if i == 0 then 7000 else resume i }}
+
+pub fun spawned : Unit -> Int
+spawned () = {{
+  {{ let f = build_spawn (); f 20 + 100 }} with {{ stop i = resume (i + 1) }}
+}} with beam_actor
+"
+    );
+    let functions: Vec<String> = ["callback", "caught", "cleanup", "spawned"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let results = call_each_export("resumption_in_place", &src, &functions);
+    let wants = [
+        ("callback", "141"),
+        ("caught", "141"),
+        ("cleanup", "7000"),
+        ("spawned", "141"),
+    ];
+    let failures: Vec<String> = wants
+        .iter()
+        .filter_map(|(name, want)| {
+            let got = results.get(*name).map(String::as_str);
+            (got != Some(*want))
+                .then(|| format!("{name}: gave {}, expected {want}", got.unwrap_or("nothing")))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// An operation of eight arguments, performed inside a delimited `with`, is
+/// suspended out of it like any other: its handler further out, which uses
+/// the value of its `resume`, sees the computation up to its own `with`. The
+/// bridge lifts operations of up to seven arguments as funs; this one was
+/// performed in place, on top of the inner `with` (22 for 222).
+#[test]
+fn operation_of_eight_arguments_is_lifted() {
+    check_result_int(
+        "eight_argument_operation",
+        r#"module Main
+
+effect Big { fun big : Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int }
+effect Ask { fun ask : Unit -> Int }
+
+fun via_big : Unit -> Int needs {Big, Ask}
+via_big () = {
+  let a = ask! ()
+  big! a 1 2 3 4 5 6 7 + 10 - 28
+}
+
+pub fun result : Unit -> Int
+result () = {
+  { via_big () with { ask () = { let r = resume 1; r } } } + 100
+} with { big a b c d e f g h = (resume (a + b + c + d + e + f + g + h)) * 2 }
+"#,
+        222,
+    );
+}
+
+/// Loops of non-tail resumes stay linear. `aborting`: an outer arm that
+/// uses the value of its `resume` and then aborts, at every step; every
+/// abort took a stack trace, which costs time in proportion to the depth of
+/// the stack (about 57 s for these 200 000 steps). `suspending`: an arm that
+/// uses the value of its `resume`, whose computation then suspends to a
+/// handler further out (made non-direct by its `finally`), at every step; the
+/// meta continuation grows by a frame per step and was walked at each one
+/// (minutes). Both take well under a second now; the bound is loose.
+#[test]
+fn non_tail_resume_loops_are_linear() {
+    let src = r#"module Main
+
+effect A { fun a : Int -> Int }
+effect B { fun b : Int -> Int }
+
+fun loop_a : Int -> Int -> Int needs {A}
+loop_a 0 acc = acc
+loop_a n acc = {
+  let x = a! n
+  loop_a (n - 1) (acc + x)
+}
+
+fun loop_ab : Int -> Int -> Int needs {A, B}
+loop_ab 0 acc = acc
+loop_ab n acc = {
+  let x = a! n
+  let y = b! x
+  loop_ab (n - 1) (acc + y)
+}
+
+pub fun aborting : Unit -> Int
+aborting () = loop_a 200000 0 with { a i = { let r = resume i; r } }
+
+pub fun suspending : Unit -> Int
+suspending () = {
+  loop_ab 200000 0 with { a i = { let r = resume i; r + 0 } }
+} with { b i = { resume i } finally { () } }
+"#;
+    let functions = vec!["aborting".to_string(), "suspending".to_string()];
+    let started = std::time::Instant::now();
+    let results = call_each_export("non_tail_resume_loops", src, &functions);
+    let elapsed = started.elapsed();
+    let want = (200000i64 * 200001 / 2).to_string();
+    assert_eq!(results.get("aborting"), Some(&want));
+    assert_eq!(results.get("suspending"), Some(&want));
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "200 000 steps took {elapsed:?}"
+    );
+}
+
+/// A computation inside a `finally` region, resumed by another process than
+/// the one that entered the region, cannot go on there: the region's cleanup
+/// is in the process dictionary of the process that entered it. It panics
+/// before running anything, and the region is cleaned up once, by its owner,
+/// as the panic reaches it through `await`. (The cleanup ran in the first
+/// process whenever its handler returned, even while the other process was
+/// still inside the region.)
+#[test]
+fn finally_region_resumed_in_another_process_panics() {
+    check_result_string(
+        "finally_other_process",
+        r#"module Main
+
+import Std.Async (Async, async_handler)
+import Std.Process (catch_panic)
+import Std.Ref (Ref, beam_ref)
+
+effect Hop { fun hop : Unit -> Unit }
+effect Res { fun acquire : Unit -> Int }
+
+fun work : Unit -> Int needs {Res, Hop}
+work () = {
+  let x = acquire! ()
+  hop! ()
+  x + 1
+}
+
+pub fun result : Unit -> String
+result () = {
+  let cleanups = new! 0
+  let outcome = catch_panic (fun () -> {
+    work () with {
+      acquire () = { resume 1 } finally { modify! cleanups (fun n -> n + 1) }
+    }
+  } with {
+    hop () = {
+      let fut = async! (fun () -> resume ())
+      await! fut
+    } with async_handler
+  })
+  let message = case outcome {
+    Ok v -> $"returned {v}"
+    Err e -> if String.contains "resumed in another process" e then "panicked" else e
+  }
+  $"{message}, cleaned up {get! cleanups} time(s)"
+} with beam_ref
+"#,
+        "panicked, cleaned up 1 time(s)",
+    );
+}
+
 /// A `resume` under a `with` inside the arm resumes the computation in that
 /// `with`'s frame. One that does not handle `Stop` (here a delimited one, so
 /// that it has a `bind` of its own): the outer handler of `Stop` must see

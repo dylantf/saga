@@ -98,12 +98,10 @@ apply_n(F, _Args) ->
 %% One exception to "performs no effects of its own": a callback passed to an
 %% effect operation keeps the frame of its perform site, which a `with' may
 %% have lifted, so what it returns may be a suspension. The caller is a pure
-%% call and needs a plain value: as `std_evidence_bridge:run/1'.
+%% call and needs a plain value: `std_evidence_bridge:run/1', which also
+%% sends what it performs to the handlers a resumed computation runs under.
 run_pure(G, Args) ->
-    run_meta(erlang:apply(G, Args ++ [{}, fun(R) -> R end])).
-
-run_meta({'$saga_meta', M}) -> run_meta(M(fun(R) -> R end));
-run_meta(Value) -> Value.
+    std_evidence_bridge:run(erlang:apply(G, Args ++ [{}, fun(R) -> R end])).
 
 %% A closure taking the `Remaining' arguments `F' still needs. Erlang cannot
 %% build a fun of computed arity, hence one clause per arity.

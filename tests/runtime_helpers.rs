@@ -1,6 +1,8 @@
 //! Tests for the function-value call helpers in `src/stdlib/runtime.erl`
 //! (`saga_runtime:apply_n/2` and `saga_runtime:apply_cps/4`), and for the
-//! `Std.Async` bridge (`src/stdlib/Async.bridge.erl`).
+//! `Std.Async` bridge (`src/stdlib/Async.bridge.erl`). The evidence bridge
+//! (`src/stdlib/evidence.bridge.erl`) is loaded too: a tagged closure called
+//! at a pure site has what it leaves suspended run by its `run/1`.
 //!
 //! The helpers are exercised directly from Erlang with hand-written funs as
 //! stand-ins for compiled Saga function values, so these tests do not depend
@@ -15,6 +17,7 @@ use std::time::Duration;
 
 const RUNTIME_SRC: &str = include_str!("../src/stdlib/runtime.erl");
 const ASYNC_BRIDGE_SRC: &str = include_str!("../src/stdlib/Async.bridge.erl");
+const EVIDENCE_BRIDGE_SRC: &str = include_str!("../src/stdlib/evidence.bridge.erl");
 
 /// Wall-clock limit for each `erlc`/`erl` child.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -42,8 +45,8 @@ const PRELUDE: &str = r#"
     end,
 "#;
 
-/// Directory holding the compiled `saga_runtime.beam` and
-/// `std_async_bridge.beam`, built once per test process.
+/// Directory holding the compiled `saga_runtime.beam`, `std_async_bridge.beam`
+/// and `std_evidence_bridge.beam`, built once per test process.
 fn runtime_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -53,6 +56,7 @@ fn runtime_dir() -> &'static PathBuf {
         for (file, src) in [
             ("saga_runtime.erl", RUNTIME_SRC),
             ("std_async_bridge.erl", ASYNC_BRIDGE_SRC),
+            ("std_evidence_bridge.erl", EVIDENCE_BRIDGE_SRC),
         ] {
             let path = dir.join(file);
             std::fs::write(&path, src).unwrap();
