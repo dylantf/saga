@@ -295,6 +295,63 @@ impl Type {
     pub fn unit() -> Type {
         Type::con(canonicalize_type_name("Unit"))
     }
+
+    /// The type of a handler value for `effects` whose arms perform `needs`
+    /// where it is installed (`Handler Log needs {IO}`). The row is carried
+    /// as the last argument, a `Unit -> Unit` arrow with that row, so that it
+    /// is substituted, unified and generalized like any other row.
+    pub fn handler(mut effects: Vec<Type>, needs: EffectRow) -> Type {
+        effects.push(handler_needs_arg(needs));
+        Type::Con(canonicalize_type_name("Handler").into(), effects)
+    }
+}
+
+/// The argument of a `Handler` type that carries its `needs` row.
+pub fn handler_needs_arg(needs: EffectRow) -> Type {
+    Type::Fun(Box::new(Type::unit()), Box::new(Type::unit()), needs)
+}
+
+/// Whether `name` is the `Handler` type constructor.
+pub fn is_handler_type_name(name: &str) -> bool {
+    name == canonicalize_type_name("Handler")
+}
+
+/// The `needs` row of a `Handler` type with arguments `args`: its last
+/// argument (`Type::handler`). The others are the effects it handles.
+pub fn handler_needs_of(args: &[Type]) -> Option<&EffectRow> {
+    match args.last() {
+        Some(Type::Fun(_, _, row)) => Some(row),
+        _ => None,
+    }
+}
+
+/// The effects a `Handler` type with arguments `args` handles: every
+/// argument but the `needs` row.
+pub fn handler_effect_args(args: &[Type]) -> &[Type] {
+    match args.split_last() {
+        Some((Type::Fun(..), effects)) => effects,
+        _ => args,
+    }
+}
+
+fn fmt_row_entries(row: &EffectRow, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "needs {{")?;
+    for (i, entry) in row.effects.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{}", entry.name)?;
+        for arg in &entry.args {
+            write!(f, " {}", arg)?;
+        }
+    }
+    for (i, tail) in row.tails.iter().enumerate() {
+        if !row.effects.is_empty() || i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "..{}", tail)?;
+    }
+    write!(f, "}}")
 }
 
 impl std::fmt::Display for Type {
@@ -307,23 +364,28 @@ impl std::fmt::Display for Type {
                     _ => write!(f, "{} -> {}", a, b)?,
                 }
                 if !row.effects.is_empty() || !row.tails.is_empty() {
-                    write!(f, " needs {{")?;
-                    for (i, entry) in row.effects.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
+                    write!(f, " ")?;
+                    fmt_row_entries(row, f)?;
+                }
+                Ok(())
+            }
+            Type::Con(name, args) if is_handler_type_name(name) => {
+                write!(f, "Handler")?;
+                for arg in handler_effect_args(args) {
+                    match arg {
+                        Type::Con(n, inner_args)
+                            if !inner_args.is_empty() && bare_type_name(n) != "Tuple" =>
+                        {
+                            write!(f, " ({})", arg)?;
                         }
-                        write!(f, "{}", entry.name)?;
-                        for arg in &entry.args {
-                            write!(f, " {}", arg)?;
-                        }
+                        _ => write!(f, " {}", arg)?,
                     }
-                    for (i, tail) in row.tails.iter().enumerate() {
-                        if !row.effects.is_empty() || i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "..{}", tail)?;
-                    }
-                    write!(f, "}}")?;
+                }
+                if let Some(row) = handler_needs_of(args)
+                    && (!row.effects.is_empty() || !row.tails.is_empty())
+                {
+                    write!(f, " ")?;
+                    fmt_row_entries(row, f)?;
                 }
                 Ok(())
             }

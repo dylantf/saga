@@ -264,14 +264,25 @@ pub(super) fn lift_all_evidence(evidence: CExpr, abort_ref: CExpr) -> CExpr {
     )
 }
 
-/// The lifting for a `with` of a handler value, `installed` its tuple:
-/// `lift_all_evidence` when the value's arms resume in another frame (its
-/// tuple ends in `reroot`), otherwise `lift_evidence`.
-pub(super) fn lift_for(evidence: CExpr, abort_ref: CExpr, installed: CExpr) -> CExpr {
+/// The lifting for a `with` of the handler value `value`:
+/// `lift_all_evidence` when the value's arms resume in another frame (it is
+/// `{reroot, Fun}`), otherwise `lift_evidence`.
+pub(super) fn lift_for(evidence: CExpr, abort_ref: CExpr, value: CExpr) -> CExpr {
     cerl_call(
         EVIDENCE_BRIDGE_MODULE,
         "lift_for",
-        vec![evidence, abort_ref, installed],
+        vec![evidence, abort_ref, value],
+    )
+}
+
+/// The tuple of operations (and return clause) of the handler value
+/// `value`, installed by the `with` whose abort reference is `abort_ref` and
+/// whose lifted frame, which the arms perform in, is `frame`.
+pub(super) fn install_handler(value: CExpr, abort_ref: CExpr, frame: CExpr) -> CExpr {
+    cerl_call(
+        EVIDENCE_BRIDGE_MODULE,
+        "install_handler",
+        vec![value, abort_ref, frame],
     )
 }
 

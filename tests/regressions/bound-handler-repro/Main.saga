@@ -8,20 +8,20 @@ handler ignore_log for Log {
   log _ = resume ()
 }
 
-opaque type StoredLogHandler = StoredLogHandler (Handler Log)
+opaque type StoredLogHandler = StoredLogHandler (Handler Log needs {Std.IO.Stdio})
 
 opaque type App = App (Maybe StoredLogHandler)
 
 fun create_app : App
 create_app = App Nothing
 
-fun use_log : Handler Log -> App -> App
+fun use_log : Handler Log needs {Std.IO.Stdio} -> App -> App
 use_log log_handler _ = App (Just (StoredLogHandler log_handler))
 
 fun program : Unit -> Unit needs {Log}
 program () = log! "hello"
 
-fun run : App -> Unit
+fun run : App -> Unit needs {Std.IO.Stdio}
 run (App maybe_log_handler) = {
   let go = fun () -> program ()
   case maybe_log_handler {

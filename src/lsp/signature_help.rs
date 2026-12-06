@@ -760,6 +760,22 @@ fn format_type_expr(ty: &ast::TypeExpr) -> String {
         ast::TypeExpr::Labeled { label, inner, .. } => {
             format!("({}: {})", label, format_type_expr(inner))
         }
+        ast::TypeExpr::HandlerNeeds {
+            handler,
+            effects,
+            effect_row_var,
+            ..
+        } => {
+            let mut entries = effects.iter().map(format_effect_ref).collect::<Vec<_>>();
+            for (row, _) in effect_row_var {
+                entries.push(format!("..{row}"));
+            }
+            format!(
+                "{} needs {{{}}}",
+                format_type_expr(handler),
+                entries.join(", ")
+            )
+        }
     }
 }
 

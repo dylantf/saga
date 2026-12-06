@@ -66,13 +66,23 @@ pub fn format_type_expr(ty: &TypeExpr) -> Doc {
                     docs![Doc::text("("), format_type_expr(arg), Doc::text(")")]
                 }
                 // Arrow args need parens too — `List (a -> b)` vs `List a -> b`
-                TypeExpr::Arrow { .. } => {
+                TypeExpr::Arrow { .. } | TypeExpr::HandlerNeeds { .. } => {
                     docs![Doc::text("("), format_type_expr(arg), Doc::text(")")]
                 }
                 _ => format_type_expr(arg),
             };
             docs![format_type_expr(func), Doc::text(" "), arg_doc]
         }
+        TypeExpr::HandlerNeeds {
+            handler,
+            effects,
+            effect_row_var,
+            ..
+        } => docs![
+            format_type_expr(handler),
+            Doc::text(" "),
+            format_needs_inner(effects, effect_row_var)
+        ],
         TypeExpr::Arrow {
             from,
             to,
@@ -86,8 +96,17 @@ pub fn format_type_expr(ty: &TypeExpr) -> Doc {
                 }
                 _ => format_type_expr(from),
             };
-            let mut d = docs![from_doc, Doc::text(" -> "), format_type_expr(to)];
-            if !effects.is_empty() || !effect_row_var.is_empty() {
+            let has_needs = !effects.is_empty() || !effect_row_var.is_empty();
+            // `A -> (Handler B needs {X}) needs {Y}`: the handler's row and
+            // the arrow's are told apart by the parentheses.
+            let to_doc = match to.as_ref() {
+                TypeExpr::HandlerNeeds { .. } if has_needs => {
+                    docs![Doc::text("("), format_type_expr(to), Doc::text(")")]
+                }
+                _ => format_type_expr(to),
+            };
+            let mut d = docs![from_doc, Doc::text(" -> "), to_doc];
+            if has_needs {
                 d = docs![
                     d,
                     Doc::text(" "),
@@ -158,8 +177,9 @@ pub fn format_fun_type(
     effects: &[EffectRef],
     effect_row_var: &[(String, Span)],
 ) -> Doc {
-    let type_doc = format_arrow_chain(params, return_type);
-    if effects.is_empty() && effect_row_var.is_empty() {
+    let has_needs = !effects.is_empty() || !effect_row_var.is_empty();
+    let type_doc = format_arrow_chain_with_tail_indent(params, return_type, 2, has_needs);
+    if !has_needs {
         type_doc
     } else {
         docs![
@@ -168,11 +188,6 @@ pub fn format_fun_type(
             format_needs(effects, effect_row_var)
         ]
     }
-}
-
-/// Format just the arrow chain: A -> B -> C
-pub fn format_arrow_chain(params: &[(String, TypeExpr)], return_type: &TypeExpr) -> Doc {
-    format_arrow_chain_with_tail_indent(params, return_type, 2)
 }
 
 /// Format a top-level signature arrow chain whose first item should align with
@@ -197,8 +212,9 @@ pub fn format_arrow_chain(params: &[(String, TypeExpr)], return_type: &TypeExpr)
 pub fn format_arrow_chain_signature_continuation(
     params: &[(String, TypeExpr)],
     return_type: &TypeExpr,
+    has_own_needs: bool,
 ) -> Doc {
-    let mut iter = arrow_chain_parts(params, return_type).into_iter();
+    let mut iter = arrow_chain_parts(params, return_type, has_own_needs).into_iter();
     let Some(first) = iter.next() else {
         return Doc::Nil;
     };
@@ -222,8 +238,9 @@ fn format_arrow_chain_with_tail_indent(
     params: &[(String, TypeExpr)],
     return_type: &TypeExpr,
     tail_indent: usize,
+    has_own_needs: bool,
 ) -> Doc {
-    let mut iter = arrow_chain_parts(params, return_type).into_iter();
+    let mut iter = arrow_chain_parts(params, return_type, has_own_needs).into_iter();
     let Some(first) = iter.next() else {
         return Doc::Nil;
     };
@@ -233,7 +250,14 @@ fn format_arrow_chain_with_tail_indent(
     Doc::group(docs![first, Doc::nest(tail_indent, tail)])
 }
 
-fn arrow_chain_parts(params: &[(String, TypeExpr)], return_type: &TypeExpr) -> Vec<Doc> {
+/// `has_own_needs`: the signature has a `needs` row of its own after the
+/// chain, so a returned handler type with one is put in parentheses
+/// (`-> (Handler Log needs {IO}) needs {Ref}`).
+fn arrow_chain_parts(
+    params: &[(String, TypeExpr)],
+    return_type: &TypeExpr,
+    has_own_needs: bool,
+) -> Vec<Doc> {
     let mut parts: Vec<Doc> = params
         .iter()
         .map(|(label, ty)| {
@@ -262,6 +286,13 @@ fn arrow_chain_parts(params: &[(String, TypeExpr)], return_type: &TypeExpr) -> V
             effect_row_var,
             ..
         } if !effects.is_empty() || !effect_row_var.is_empty() => {
+            docs![
+                Doc::text("("),
+                format_type_expr(return_type),
+                Doc::text(")")
+            ]
+        }
+        TypeExpr::HandlerNeeds { .. } if has_own_needs => {
             docs![
                 Doc::text("("),
                 format_type_expr(return_type),

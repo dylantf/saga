@@ -771,6 +771,22 @@ fn normalize_type_expr(te: &mut TypeExpr) {
             *span = S;
             normalize_type_expr(inner);
         }
+        TypeExpr::HandlerNeeds {
+            handler,
+            effects,
+            effect_row_var,
+            span,
+            ..
+        } => {
+            *span = S;
+            normalize_type_expr(handler);
+            for er in effects.iter_mut() {
+                normalize_effect_ref(er);
+            }
+            for (_, s) in effect_row_var.iter_mut() {
+                *s = S;
+            }
+        }
     }
 }
 
@@ -902,6 +918,22 @@ fn fmt80(source: &str) -> String {
 }
 
 // --- Fun bindings ---
+
+/// A handler type's `needs` round-trips: as is after a signature's
+/// arrow, in parentheses as a type argument or where the arrow has its own.
+#[test]
+fn handler_type_needs_round_trip() {
+    let src = "fun mk : Int -> Handler Log needs {IO}\n\
+               \n\
+               fun both : Unit -> (Handler Log needs {IO}) needs {Ref}\n\
+               \n\
+               fun many : List (Handler Log needs {..e}) -> Int needs {..e}\n\
+               \n\
+               fun cb : (Int -> (Handler Log needs {IO}) needs {Ref}) -> Int\n";
+    let out = fmt80(src);
+    assert_eq!(out, src);
+    assert_eq!(try_parse_normalized(&out), try_parse_normalized(src));
+}
 
 #[test]
 fn fun_binding_short_stays_on_one_line() {

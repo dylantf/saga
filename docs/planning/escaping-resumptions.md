@@ -212,8 +212,7 @@ Since closed (see `docs/effect-implementation.md`):
   meta continuation was walked at every step. Aborts now carry no trace, and
   the meta continuation keeps where it ends and which regions it holds next
   to its frames.
-
-Still open:
-
-- **Arms of a handler value** perform against the frame where the value was
-  built, not the lifted one.
+- **Arms of a handler value** performed against the frame where the value
+  was built, in place. A handler value's `needs` are now part of its type
+  (`Handler E needs {X}`) and provided where it is installed, and its arms
+  perform in the installing `with`'s lifted frame.

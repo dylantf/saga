@@ -934,9 +934,15 @@ a panic: "the handler of effect `E` aborted in a process spawned inside its
 `with`: an abort cannot cross a process boundary".
 
 Handler values only known at runtime use this lowering too. A handler value
-is a function of the abort reference of the `with` that installs it,
-`fun (Ref) -> {Ops..., Return}`, so that its arms throw with that `with`'s
-reference.
+is a function of the abort reference of the `with` that installs it and of
+that `with`'s lifted frame, `fun (Ref, Frame) -> {Ops..., Return}`, made
+into its tuple by `install_handler(Value, Ref, Frame)`: its arms throw with
+that `with`'s reference, and perform what they perform in its lifted frame,
+like the arms of an inline handler. That is the frame of the place it is
+installed, where its type's `needs` are provided (`Handler E needs {X}`);
+the installing function's layout is unknown where the value is built, so
+the arms find their effects in the frame by tag (an open ABI with no static
+slots).
 
 #### `finally`
 
@@ -1089,8 +1095,8 @@ A direct entry would be called where the operation is performed, from the
 frame the computation was captured with. A `with` whose arms contain such
 a `resume` therefore lifts every entry (`lift_all_evidence`), decided while
 its arms are lowered (`arm_reroots`). The arms of a handler value are
-lowered where it is built; such a value's tuple ends in the atom `reroot`
-and the installing `with` chooses the lifting at run time (`lift_for`). See
+lowered where it is built; such a value is `{reroot, Fun}`, and the
+installing `with` chooses the lifting at run time (`lift_for`). See
 `docs/planning/escaping-resumptions.md`.
 
 #### Known gaps
@@ -1101,8 +1107,6 @@ and the installing `with` chooses the lifting at run time (`lift_for`). See
   resumes twice around an abort of the inner `with` loses its second
   resumption. A callback held inside other data is not recognised, and the
   operation is lifted.
-- The arms of a handler *value* perform outer operations against the frame
-  where the value was built, not the lifted one.
 
 #### Cost
 
@@ -1249,13 +1253,13 @@ nested `with` semantics; the native interop happens inside the handler body.
 - `codegen/lower/calls.rs` -- consumes planned call `CallableAbi` values, executes `EvidenceReframePlan` for calls to known functions, and lowers calls through function values.
 - `codegen/lower/effects/ops.rs` -- resolves static or dynamic operation slots through `EvidenceAbi`.
 - `codegen/lower/effects/with.rs` -- installs handlers through `EvidenceInstallPlan` and updates the active `EvidenceFrame`. Lowers the continuation of a `with`.
-- `codegen/lower/effects/handlers.rs` -- `with_handler_chains_continuation` (when the lowering may be fused); handler values as functions of the abort reference.
+- `codegen/lower/effects/handlers.rs` -- `with_handler_chains_continuation` (when the lowering may be fused); handler values as functions of the abort reference and the installing `with`'s lifted frame.
 - `codegen/lower/hof.rs` -- generated direct HOF entries for externally-direct callbacks.
 - `codegen/effect_position.rs` -- the position rule: the table of sub-expression positions, the effect predicate and the checker.
 - `codegen/normalize.rs`, `codegen/lower/anf.rs` -- value-normal form, and where it is applied and asserted.
 - `codegen/lower/exprs/` -- `lower_tail` (`return_k.rs`), `lower_block` (`blocks.rs`), `lower_expr` (`dispatch.rs`), `lower_handle_binding`, `is_handler_value`.
 - `codegen/lower/init.rs` -- registers local/imported `FunInfo` entries carrying `CallableAbi` plus non-ABI HOF parameter metadata.
-- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
+- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `install_handler/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
 
 ### Optimization Opportunities
 

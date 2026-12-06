@@ -229,7 +229,6 @@ impl Checker {
                             node_id,
                             info,
                             &format!("handler `{name}`"),
-                            true,
                             span,
                         )?;
                     }
@@ -683,25 +682,12 @@ impl Checker {
                         info.built = true;
                     }
                 }
-                // The handler's `needs {X}` declares effects its arm bodies
-                // perform at runtime. Those handlers must be captured at the
-                // construction site; i.e. the surrounding scope must have
-                // them in scope so its evidence carries them. Emit them to
-                // the current effect row so the enclosing function declares
-                // (or handles) them. Without this, a handler factory like
-                // `make_inner () = handler for Inner needs {Outer} { ... }`
-                // would typecheck silently and the lowerer would later ICE
-                // because Outer isn't in the construction site's evidence.
-                let needs = self
-                    .handlers
-                    .get(&synthetic_name)
-                    .map(|info| info.needs_effects.clone())
-                    .unwrap_or_else(super::EffectRow::empty);
-                if !needs.effects.is_empty() {
-                    self.emit_effects(&needs, span)?;
-                }
+                // What the arms perform (the `needs {X}` they declare, and
+                // what their bodies perform) is in the value's type
+                // (`Handler E needs {X}`), and is provided by the `with` that
+                // installs it, not here.
                 if let Some(info) = self.handlers.get(&synthetic_name) {
-                    self.check_handler_value(node_id, info, "this handler", false, span)?;
+                    self.check_handler_value(node_id, info, "this handler", span)?;
                 }
                 let scheme = self.env.get(&synthetic_name).unwrap();
                 let ty = scheme.ty.clone();
@@ -1030,7 +1016,6 @@ impl Checker {
                 expr.id,
                 info,
                 &format!("the handler `{name}` returns"),
-                false,
                 expr.span,
             )?;
         }
@@ -1716,10 +1701,9 @@ impl Checker {
                     })
                     .collect(),
                 return_type: None,
-                needs_effects: super::EffectRow {
-                    effects: vec![],
-                    tails: vec![],
-                },
+                needs_effects: super::handler_needs_of(args)
+                    .map(|row| self.sub.apply_effect_row(row))
+                    .unwrap_or_else(super::EffectRow::empty),
                 forall: vec![],
                 arm_spans: std::collections::HashMap::new(),
                 where_constraints: std::collections::HashMap::new(),

@@ -534,6 +534,23 @@ pub(crate) fn qualify_summary_type_expr(
             )),
             span,
         },
+        TypeExpr::HandlerNeeds {
+            id,
+            handler,
+            effects,
+            effect_row_var,
+            span,
+        } => TypeExpr::HandlerNeeds {
+            id,
+            handler: Box::new(qualify_summary_type_expr(
+                *handler,
+                module_name,
+                local_type_names,
+            )),
+            effects,
+            effect_row_var,
+            span,
+        },
         other => other,
     }
 }

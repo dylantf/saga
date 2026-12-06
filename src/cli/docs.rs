@@ -561,6 +561,22 @@ fn format_type_expr(ty: &TypeExpr) -> String {
         TypeExpr::Labeled { label, inner, .. } => {
             format!("({}: {})", label, format_type_expr(inner))
         }
+        TypeExpr::HandlerNeeds {
+            handler,
+            effects,
+            effect_row_var,
+            ..
+        } => {
+            let mut parts: Vec<String> = effects.iter().map(format_effect_ref).collect();
+            for (var, _) in effect_row_var {
+                parts.push(format!("..{}", var));
+            }
+            format!(
+                "{} needs {{{}}}",
+                format_type_expr(handler),
+                parts.join(", ")
+            )
+        }
     }
 }
 
@@ -570,7 +586,9 @@ fn format_type_expr_atom(ty: &TypeExpr) -> String {
         return format_type_expr(ty);
     }
     match ty {
-        TypeExpr::App { .. } | TypeExpr::Arrow { .. } => format!("({})", format_type_expr(ty)),
+        TypeExpr::App { .. } | TypeExpr::Arrow { .. } | TypeExpr::HandlerNeeds { .. } => {
+            format!("({})", format_type_expr(ty))
+        }
         _ => format_type_expr(ty),
     }
 }

@@ -43,7 +43,7 @@ examples/40-binop-traits.saga 421a89fb929ccd50
 examples/41-val-bindings.saga 5c54034fdfd4693a
 examples/42-dijkstra.saga 94b6406289b416d5
 examples/43-sets.saga b58e192867dd448d
-examples/44-handle-bindings.saga 1b50a03701bbba3e
+examples/44-handle-bindings.saga 15e245bef7257252
 examples/45-finally.saga 13b03a36ddce860d
 examples/46-scoped-resources.saga cf3c43ced8bbe982
 examples/47-actor-cleanup.saga 3e71aaedd66b945c
@@ -105,7 +105,7 @@ examples/optimization/static-tail-resume/04-named-handler.saga 94a0418856bb2b87
 examples/optimization/static-tail-resume/05-multi-arm-guard.saga c78d54a6e705e612
 examples/optimization/static-tail-resume/06-abort-guard.saga cd5c1abb4ef253a9
 examples/optimization/static-tail-resume/07-conditional-handler-guard.saga 62490b0182b8e929
-examples/optimization/static-tail-resume/08-dynamic-handler-guard.saga 1dcf0322fe51b288
+examples/optimization/static-tail-resume/08-dynamic-handler-guard.saga befe1fea94244253
 examples/optimization/static-tail-resume/09-nested-shadowing.saga 57b96afa8134f4aa
 examples/optimization/static-tail-resume/10-direct-outer-code.saga 4c81125867416ac4
 examples/optimization/static-tail-resume/11-body-pure-lets.saga 8a3ebe27bef00a6f
@@ -114,9 +114,9 @@ examples/optimization/static-tail-resume/13-return-clause-guard.saga 6f8270efdc5
 examples/optimization/static-tail-resume/14-let-bound-handler.saga 94a0418856bb2b87
 examples/optimization/static-tail-resume/15-let-bound-finally-guard.saga 72fa767f773cf059
 examples/optimization/static-tail-resume/16-let-bound-return-guard.saga c2dcfdaffe7621aa
-examples/optimization/static-tail-resume/17-handler-factory.saga 1951aa538d406655
-examples/optimization/static-tail-resume/18-handler-factory-return-guard.saga 436968427502f1c3
-examples/optimization/static-tail-resume/19-handler-factory-prefix-guard.saga 1d2a6efc8faad2e6
+examples/optimization/static-tail-resume/17-handler-factory.saga b1ce1802863f6f87
+examples/optimization/static-tail-resume/18-handler-factory-return-guard.saga f683e6d58f1a10c4
+examples/optimization/static-tail-resume/19-handler-factory-prefix-guard.saga c490e8015771a90a
 examples/optimization/static-tail-resume/20-helper-call-island.saga 39e06660744f11ee
 examples/optimization/static-tail-resume/21-multi-clause-helper-guard.saga ddd7ad119cfa0c36
 examples/optimization/static-tail-resume/22-helper-if-island.saga 8126711c2d69a329
@@ -126,8 +126,8 @@ examples/optimization/trait-method-specialization/01-direct-effect.saga b5cd646c
 examples/optimization/trait-method-specialization/02-concrete-trait-method.saga 5c07a6085a71e58e
 examples/optimization/trait-method-specialization/03-generic-wrapper.saga 1f962fd12f041634
 examples/optimization/trait-method-specialization/04-parameterized-dict.saga 1d0b0e34234c570f
-examples/optimization/trait-method-specialization/05-let-bound-handler-factory.saga 9b931902cb3b99b2
-examples/spike-aliased-effect-dispatch.saga 658e2a627e6236a6
+examples/optimization/trait-method-specialization/05-let-bound-handler-factory.saga ba8c30b6de681d80
+examples/spike-aliased-effect-dispatch.saga 8ddace1bbb5c493d
 fixtures/modules/Animals d8a267c6b3441aab
 fixtures/modules/Container 472759f591a31d0d
 fixtures/modules/CycleA e4ac53ad41a74b39

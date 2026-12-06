@@ -487,13 +487,15 @@ changed only in dictionary-parameter numbering again. Blessed. Matrix and
   `conditional_and_mixed_handlers_are_delimited`, which the flat rule broke)
   are accepted. An `if` with a branch that is not a static handler
   reference has no static info and goes the type-only way.
-- Addition: a *declared* handler with `needs` is not uniform as a value
-  either. A `with` that knows a handler only by its type does not provide
-  its `needs` (a handler expression's are taken where it is built, a
-  declared handler's only at a `with` naming it), so `use_h noisy` for
-  `handler noisy for Ask needs {Log}` passed `check` and then failed in the
-  lowering ("no evidence in scope for op 'Log.log'"); it is now a type
-  error.
+- Addition: a *declared* handler with `needs` was not uniform as a value
+  either: a `with` that knew a handler only by its type did not provide its
+  `needs`, so `use_h noisy` for `handler noisy for Ask needs {Log}` passed
+  `check` and then failed in the lowering ("no evidence in scope for op
+  'Log.log'"). Since then a handler's `needs` are part of its type
+  (`Handler Ask needs {Log}`) and the `with` installing it provides them
+  (docs/typechecking.md, "What a handler value performs"), so such a value
+  is accepted where its type says it needs `Log`, and rejected as a
+  `Handler Ask`.
 
 Newly rejected (sound):
 

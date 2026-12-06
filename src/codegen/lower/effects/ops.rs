@@ -380,8 +380,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The return clause of a handler value's tuple: the element after its
-    /// `op_count` operations when there is one and it is a function (the
-    /// tuple may end in the atom `reroot` instead, see `handler_value`),
+    /// `op_count` operations when there is one and it is a function,
     /// otherwise the identity.
     pub(crate) fn dynamic_return_lambda(&mut self, tuple_var: &str, op_count: usize) -> CExpr {
         let identity = |this: &mut Self| {

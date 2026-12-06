@@ -17,27 +17,37 @@ impl<'a> Lowerer<'a> {
     }
 
     /// A handler value is a function of the abort reference of the `with`
-    /// that installs it, returning the tuple of its operations (and return
-    /// clause): its arms throw with that reference.
+    /// that installs it and of that `with`'s lifted frame, returning the
+    /// tuple of its operations (and return clause): its arms throw with that
+    /// reference, and perform what they perform in that frame, where the
+    /// value is installed (its type's `needs` are that `with`'s). The frame's
+    /// layout is the installing function's, unknown here, so the arms find
+    /// their effects in it by tag. A value whose arms resume in another frame
+    /// (`reroot`) is `{reroot, Fun}`: the `with` installing it lifts every
+    /// entry of its frame (`lift_for`).
     fn handler_value(&mut self, build: impl FnOnce(&mut Self) -> CExpr) -> CExpr {
         let abort_ref = self.fresh();
+        let frame = self.fresh();
         let saved_ref = self.current_abort_ref.replace(abort_ref.clone());
+        let saved_evidence = self.current_evidence.replace(EvidenceFrame::new(
+            frame.clone(),
+            crate::codegen::runtime_shape::EvidenceAbi::new(Vec::<String>::new(), true),
+        ));
         let saved_k = self.current_handler_inherited_k.take();
         let saved_abort_k = self.current_abort_k.take();
         let saved_reroots = std::mem::replace(&mut self.arm_reroots, false);
-        let mut tuple = build(self);
-        // An arm that resumes in another frame (`reroot`) marks the tuple:
-        // the `with` installing it lifts every entry of its frame
-        // (`lift_for`). The marker comes after the return clause.
-        if std::mem::replace(&mut self.arm_reroots, saved_reroots)
-            && let CExpr::Tuple(elements) = &mut tuple
-        {
-            elements.push(CExpr::Lit(CLit::Atom("reroot".to_string())));
-        }
+        let tuple = build(self);
+        let reroots = std::mem::replace(&mut self.arm_reroots, saved_reroots);
         self.current_abort_ref = saved_ref;
+        self.current_evidence = saved_evidence;
         self.current_handler_inherited_k = saved_k;
         self.current_abort_k = saved_abort_k;
-        CExpr::Fun(vec![abort_ref], Box::new(tuple))
+        let value = CExpr::Fun(vec![abort_ref, frame], Box::new(tuple));
+        if reroots {
+            CExpr::Tuple(vec![CExpr::Lit(CLit::Atom("reroot".to_string())), value])
+        } else {
+            value
+        }
     }
 
     fn lower_handler_expr_ops(&mut self, body: &crate::ast::HandlerBody) -> CExpr {

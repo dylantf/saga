@@ -63,9 +63,11 @@ impl<'a> Lowerer<'a> {
         };
 
         let mut condition_bindings: Vec<(String, CExpr)> = Vec::new();
-        // The tuple of a handler value applied to the abort reference: bound
-        // ahead of the lifted frame, which depends on it (`lift_for`).
-        let mut dynamic_installed: Option<(String, CExpr)> = None;
+        // A handler value installed here: the variable its tuple is bound
+        // to, and the value. The tuple is made from the abort reference and
+        // the lifted frame (`install_handler`), whose lifting depends on the
+        // value (`lift_for`).
+        let mut dynamic_installed: Option<(String, String)> = None;
         let named_item = match &normalized {
             WithHandlerLayer::Named { reference } => {
                 self.pre_register_local_with_binding(expr, &reference.name);
@@ -77,18 +79,13 @@ impl<'a> Lowerer<'a> {
                     condition_bindings.push((cond_var.clone(), cond_ce.as_ref().clone()));
                 }
                 // A handler value is a function of the abort reference of the
-                // `with` that installs it, which its arms throw with.
-                if let (NamedHandlerItem::Dynamic { tuple_var, .. }, Some(abort_ref)) =
+                // `with` that installs it, which its arms throw with, and of
+                // its lifted frame, which they perform in.
+                if let (NamedHandlerItem::Dynamic { tuple_var, .. }, Some(_)) =
                     (&mut item, &abort_ref)
                 {
                     let installed = self.fresh();
-                    dynamic_installed = Some((
-                        installed.clone(),
-                        CExpr::Apply(
-                            Box::new(CExpr::Var(tuple_var.clone())),
-                            vec![CExpr::Var(abort_ref.clone())],
-                        ),
-                    ));
+                    dynamic_installed = Some((installed.clone(), tuple_var.clone()));
                     *tuple_var = installed;
                 }
                 Some(item)
@@ -505,24 +502,36 @@ impl<'a> Lowerer<'a> {
 
         let attached =
             self.attach_scoped_handler_bindings(result, condition_bindings, handler_bindings);
+        let attached = match (&dynamic_installed, &abort_ref) {
+            (Some((installed, value)), Some(r)) => {
+                let frame = match &lifted_evidence {
+                    Some((frame, _)) => CExpr::Var(frame.var.clone()),
+                    None => CExpr::Tuple(Vec::new()),
+                };
+                CExpr::Let(
+                    installed.clone(),
+                    Box::new(evidence::install_handler(
+                        CExpr::Var(value.clone()),
+                        CExpr::Var(r.clone()),
+                        frame,
+                    )),
+                    Box::new(attached),
+                )
+            }
+            _ => attached,
+        };
         let mut used = HashSet::new();
         Self::collect_var_refs(&attached, &mut used);
         let lowered = match lifted_evidence {
             Some((frame, (inherited, r))) if used.contains(&frame.var) => {
                 let lifted = match &dynamic_installed {
-                    Some((installed, _)) => {
-                        evidence::lift_for(inherited, r, CExpr::Var(installed.clone()))
-                    }
+                    Some((_, value)) => evidence::lift_for(inherited, r, CExpr::Var(value.clone())),
                     None if lift_all => evidence::lift_all_evidence(inherited, r),
                     None => evidence::lift_evidence(inherited, r),
                 };
                 CExpr::Let(frame.var, Box::new(lifted), Box::new(attached))
             }
             _ => attached,
-        };
-        let lowered = match dynamic_installed {
-            Some((installed, value)) => CExpr::Let(installed, Box::new(value), Box::new(lowered)),
-            None => lowered,
         };
         match abort_ref {
             Some(r) => CExpr::Let(

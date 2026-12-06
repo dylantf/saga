@@ -388,8 +388,24 @@ the inclusion to hold. Elsewhere closed rows must be equal. A declared
 open row must also name every effect the body performs (`..e` is the
 caller's). Handler values that reach a `with` only through their `Handler
 E` type must be uniform: no `return` clause but the identity, arms that do
-not decide the answer type, (for a declared handler) no `needs`, and no
-closed `ρ_R` (`check_handler_value`).
+not decide the answer type, and no closed `ρ_R` (`check_handler_value`).
+
+**What a handler value performs.** A `Handler` type carries what its arms
+perform, `Handler E needs {X}` (`Type::handler`: the row is its last
+argument, a `Unit -> Unit` arrow with that row, so that it is substituted,
+unified and generalized like any other). A declared handler's value has its
+declaration's `needs`; a handler expression's has its `needs` and what its
+arms perform. Building one performs nothing: the `with` that installs it
+provides its `needs`, from the declaration (a declared handler named by the
+`with`) or from the value's type. In a signature, `needs` directly after a
+`Handler ...` type belongs to it (`fun mk : Int -> Handler Log needs
+{IO}`); a function returning one that itself performs puts it in
+parentheses (`Unit -> (Handler Log needs {IO}) needs {Ref}`). The row of a
+value's own `Handler` type is compared by inclusion at coercion positions,
+as a function's own arrow is (a handler that needs less can be used where
+one that needs more is expected), branches that disagree get the union of
+their rows (`join_branch_types`, which binds nothing), and a tail on a
+returned handler's row counts as forwarding a callback's tail.
 
 ### Trait constraint collection
 

@@ -167,7 +167,11 @@ fn format_decl(decl: &Decl) -> Doc {
             sig_prefix = sig_prefix.append(Doc::text(format!("fun {} :", name)));
             let sig_head = Doc::group(docs![
                 sig_prefix,
-                format_arrow_chain_signature_continuation(params, return_type)
+                format_arrow_chain_signature_continuation(
+                    params,
+                    return_type,
+                    !effects.is_empty() || !effect_row_var.is_empty(),
+                )
             ]);
             let needs = format_needs(effects, effect_row_var);
             let where_doc = if where_clause.is_empty() {

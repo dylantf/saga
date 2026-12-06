@@ -2,7 +2,7 @@
 -export([find_evidence/2, insert_canonical/2, insert_static/3,
          select_evidence/2, reframe_evidence/3,
          append_tail/3,
-         lift_evidence/2, lift_all_evidence/2, lift_for/3, bind/2, mbind/3, reroot/4, run/1,
+         lift_evidence/2, lift_all_evidence/2, lift_for/3, install_handler/3, bind/2, mbind/3, reroot/4, run/1,
          abort/3, resume_into/4, fin_resume/4, process_thunk/1, apply_op/2, entry/3]).
 
 %% Evidence vector layout: a tuple of {EffectTag, OpTuple} entries sorted
@@ -176,13 +176,15 @@ lift_evidence(Evidence, Ref) ->
 lift_all_evidence(Evidence, Ref) ->
     list_to_tuple([lift_entry(Entry, Ref, all) || Entry <- tuple_to_list(Evidence)]).
 
-%% The lifting for a `with' of a handler value, Installed its tuple of
-%% operations (and return clause): it ends in `reroot' when an arm resumes in
-%% another frame.
-lift_for(Evidence, Ref, Installed) when tuple_size(Installed) > 0,
-                                        element(tuple_size(Installed), Installed) =:= reroot ->
-    lift_all_evidence(Evidence, Ref);
-lift_for(Evidence, Ref, _Installed) -> lift_evidence(Evidence, Ref).
+%% The lifting for a `with' of a handler value: one whose arms resume in
+%% another frame is {reroot, Fun}.
+lift_for(Evidence, Ref, {reroot, _}) -> lift_all_evidence(Evidence, Ref);
+lift_for(Evidence, Ref, _Value) -> lift_evidence(Evidence, Ref).
+
+%% The tuple of operations (and return clause) of a handler value installed
+%% by the `with' Ref, whose lifted frame, Frame, its arms perform in.
+install_handler({reroot, Fun}, Ref, Frame) -> Fun(Ref, Frame);
+install_handler(Fun, Ref, Frame) -> Fun(Ref, Frame).
 
 %% Whether every entry of a frame is direct. Frames are small; the common
 %% sizes are checked in one clause.

@@ -238,6 +238,16 @@ impl<'a> Lowerer<'a> {
             ast::TypeExpr::Labeled { inner, .. } => {
                 self.resolved_type_effects_for_module(module_name, inner)
             }
+            ast::TypeExpr::HandlerNeeds {
+                handler, effects, ..
+            } => {
+                let mut effect_names: BTreeSet<String> = effects
+                    .iter()
+                    .map(|eff| self.resolved_effect_ref_for_module(module_name, eff))
+                    .collect();
+                effect_names.extend(self.resolved_type_effects_for_module(module_name, handler));
+                effect_names
+            }
             ast::TypeExpr::Named { .. } | ast::TypeExpr::Var { .. } => BTreeSet::new(),
         }
     }
@@ -1124,6 +1134,9 @@ impl<'a> Lowerer<'a> {
             }
             ast::TypeExpr::Labeled { inner, .. } => {
                 Self::collect_anon_records_from_type_expr(inner, record_fields);
+            }
+            ast::TypeExpr::HandlerNeeds { handler, .. } => {
+                Self::collect_anon_records_from_type_expr(handler, record_fields);
             }
             ast::TypeExpr::Named { .. } | ast::TypeExpr::Var { .. } => {}
         }

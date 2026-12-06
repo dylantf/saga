@@ -229,6 +229,12 @@ pub enum HeaderTypeExpr {
         label: String,
         inner: Box<HeaderTypeExpr>,
     },
+    /// `Handler E needs {X}`: `handler` is the `Handler E` application.
+    HandlerNeeds {
+        handler: Box<HeaderTypeExpr>,
+        effects: Vec<HeaderEffectRef>,
+        effect_row_vars: Vec<String>,
+    },
 }
 
 impl ModuleHeader {
@@ -612,6 +618,16 @@ fn header_type_expr(ty: &crate::ast::TypeExpr) -> HeaderTypeExpr {
         TypeExpr::Labeled { label, inner, .. } => HeaderTypeExpr::Labeled {
             label: label.clone(),
             inner: Box::new(header_type_expr(inner)),
+        },
+        TypeExpr::HandlerNeeds {
+            handler,
+            effects,
+            effect_row_var,
+            ..
+        } => HeaderTypeExpr::HandlerNeeds {
+            handler: Box::new(header_type_expr(handler)),
+            effects: effects.iter().map(header_effect_ref).collect(),
+            effect_row_vars: row_var_names(effect_row_var),
         },
     }
 }

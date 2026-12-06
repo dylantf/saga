@@ -62,6 +62,7 @@ fn type_params_in_type_expr(expr: &TypeExpr) -> Vec<TypeParam> {
                 }
             }
             TypeExpr::Labeled { inner, .. } => visit(inner, out),
+            TypeExpr::HandlerNeeds { handler, .. } => visit(handler, out),
             TypeExpr::Named { .. } => {}
         }
     }
@@ -1411,7 +1412,28 @@ impl Parser {
                 span,
             };
         }
-        Ok((None, left))
+        Ok((None, self.handler_needs_suffix(left, seg_start)?))
+    }
+
+    /// `needs {...}` directly after a `Handler ...` type belongs to the
+    /// handler: what its arms perform, where it is installed
+    /// (`fun console : Level -> Handler Log needs {Stdio}`). A function
+    /// returning a handler that itself performs effects puts the handler type
+    /// in parentheses: `Unit -> (Handler Log needs {Stdio}) needs {Ref}`.
+    fn handler_needs_suffix(&mut self, ty: TypeExpr, start: Span) -> Result<TypeExpr, ParseError> {
+        if !crate::ast::is_handler_type_expr(&ty) || !matches!(self.peek(), Token::Needs) {
+            return Ok(ty);
+        }
+        self.advance(); // consume 'needs'
+        let (effects, effect_row_var) = self.parse_needs_row()?;
+        let end = self.tokens[self.pos - 1].span;
+        Ok(TypeExpr::HandlerNeeds {
+            id: NodeId::fresh(),
+            handler: Box::new(ty),
+            effects,
+            effect_row_var,
+            span: start.to(end),
+        })
     }
 
     /// Look ahead to check if we have `(ident :` which signals a labeled parameter.
@@ -1484,6 +1506,7 @@ impl Parser {
                 span,
             };
         }
+        let left = self.handler_needs_suffix(left, start)?;
 
         // Then: check for arrow (right-associative)
         if matches!(self.peek(), Token::Arrow) {
@@ -1525,6 +1548,7 @@ impl Parser {
                 span,
             };
         }
+        let left = self.handler_needs_suffix(left, start)?;
 
         if matches!(self.peek(), Token::Arrow) {
             self.advance();

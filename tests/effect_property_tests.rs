@@ -2903,7 +2903,7 @@ build (Config (Logger sink)) = handler for Repo {
   }
 }
 
-fun make_handlers : Config e -> (Handler Repo, Handler Repo) needs {..e}
+fun make_handlers : Config e -> (Handler Repo needs {..e}, Handler Repo needs {..e})
 make_handlers cfg = {
   let plain = build cfg
   let logged = build cfg
@@ -8167,6 +8167,39 @@ spawned () = {{
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The arms of a handler value perform in the frame of the `with` that
+/// installs it, lifted like an inline handler's: an outer handler that uses
+/// the value of its `resume` sees everything up to its own `with`. They
+/// performed against the frame where the value was built, in place, on top
+/// of the inner `with` (22 for 222). The factory's handler is installed
+/// under one `Stop` handler and the value of its `needs` comes from there.
+#[test]
+fn handler_value_arms_perform_where_it_is_installed() {
+    check_result_int(
+        "handler_value_installed_frame",
+        r#"module Main
+
+effect Stop { fun stop : Int -> Int }
+effect Ask { fun ask : Unit -> Int }
+
+fun mk : Unit -> Handler Ask needs {Stop}
+mk () = handler for Ask needs {Stop} {
+  ask () = resume (stop! 1)
+}
+
+fun via_value : Unit -> Int needs {Stop}
+via_value () = {
+  let h = mk ()
+  (ask! () + 10) with h
+}
+
+pub fun result : Unit -> Int
+result () = { via_value () + 100 } with { stop i = (resume i) * 2 }
+"#,
+        222,
+    );
+}
+
 /// An operation of eight arguments, performed inside a delimited `with`, is
 /// suspended out of it like any other: its handler further out, which uses
 /// the value of its `resume`, sees the computation up to its own `with`. The
@@ -8727,7 +8760,7 @@ work f = {
   if f then fail! "boom" else db
 }
 
-fun inner : Handler Res -> Bool -> String needs {Fail, Log}
+fun inner : Handler Res needs {Log} -> Bool -> String needs {Fail, Log}
 inner h f = {
   let v = work f with h
   v <> "!"
