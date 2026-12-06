@@ -118,6 +118,7 @@ impl Checker {
             unify_path: Vec::new(),
             row_mode: unify::RowMode::Lenient,
             slack_rows: HashMap::new(),
+            call_rows: HashSet::new(),
             collected_diagnostics: Vec::new(),
             declarations_registered: false,
             pending_warnings: Vec::new(),

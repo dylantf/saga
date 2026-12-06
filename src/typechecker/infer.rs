@@ -9,6 +9,41 @@ use crate::token::Span;
 /// each name held before (`None` if it was unbound), in binding order.
 pub(crate) type ShadowedHandlers = Vec<(String, Option<super::HandlerInfo>)>;
 
+/// The row variables (open tails of effect rows) anywhere in `ty`.
+fn collect_row_tail_vars(ty: &Type, out: &mut Vec<u32>) {
+    match ty {
+        Type::Fun(param, ret, row) => {
+            for id in row.tail_var_ids() {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            for entry in &row.effects {
+                for arg in &entry.args {
+                    collect_row_tail_vars(arg, out);
+                }
+            }
+            collect_row_tail_vars(param, out);
+            collect_row_tail_vars(ret, out);
+        }
+        Type::Con(_, args) => args.iter().for_each(|arg| collect_row_tail_vars(arg, out)),
+        Type::Record(fields) => fields
+            .iter()
+            .for_each(|(_, ty)| collect_row_tail_vars(ty, out)),
+        Type::Var(_) | Type::Error => {}
+    }
+}
+
+/// A lambda argument of a call, inferred once the whole spine has
+/// constrained the callee's row variables.
+#[derive(Clone)]
+struct DeferredLambda<'a> {
+    arg_expr: &'a Expr,
+    params: &'a [Pat],
+    body: &'a Expr,
+    param_ty: Type,
+}
+
 fn collect_app_spine<'a>(
     expr: &'a Expr,
     args: &mut Vec<&'a Expr>,
@@ -896,14 +931,6 @@ impl Checker {
             return self.infer_list_literal_spine(expr, &elements, expected_result);
         }
 
-        #[derive(Clone)]
-        struct DeferredLambda<'a> {
-            arg_expr: &'a Expr,
-            params: &'a [Pat],
-            body: &'a Expr,
-            param_ty: Type,
-        }
-
         let mut args = Vec::new();
         let mut apps = Vec::new();
         let head = collect_app_spine(expr, &mut args, &mut apps);
@@ -913,10 +940,83 @@ impl Checker {
         self.call_head = Some((head.id, args.len()));
         let head_result = self.infer_expr(head);
         self.call_head = None;
-        let mut current_ty = head_result?;
+        let head_ty = head_result?;
         let head_vars = head_vars_start..self.next_var;
-        let head_ty = current_ty.clone();
-        let mut deferred = Vec::<DeferredLambda<'_>>::new();
+        // The callee's row variables take what its arguments perform by
+        // inclusion while they are checked (`Checker::call_rows`), so two
+        // callbacks sharing `..r` may perform different effects, in any
+        // order: a pure one does not fix `..r` to the empty row.
+        let outer_call_rows = self.call_rows.clone();
+        let mut own_rows = Vec::new();
+        collect_row_tail_vars(&self.sub.apply(&head_ty), &mut own_rows);
+        own_rows.retain(|id| head_vars.contains(id));
+        self.call_rows.extend(own_rows.iter().copied());
+        let result = self.infer_app_spine(
+            expr,
+            expected_result,
+            head,
+            &args,
+            &apps,
+            head_ty,
+            head_vars,
+        );
+        let own: Vec<u32> = self
+            .call_rows
+            .difference(&outer_call_rows)
+            .copied()
+            .collect();
+        self.call_rows = outer_call_rows;
+        let ty = result?;
+        self.close_call_rows(&own, &ty, expr.span)?;
+        Ok(ty)
+    }
+
+    /// Close to the empty row what is left of a callee's row variables once
+    /// its call has been checked (`Checker::call_rows`): nothing more can be
+    /// added to them, unless the call's type or the environment still holds
+    /// them (a partial application, a callback taken from a parameter).
+    fn close_call_rows(&mut self, own: &[u32], ty: &Type, span: Span) -> Result<(), Diagnostic> {
+        let open: Vec<u32> = own
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.sub
+                    .apply_effect_row(&EffectRow {
+                        effects: vec![],
+                        tails: vec![Type::Var(id)],
+                    })
+                    .tail_var_ids()
+                    .contains(&id)
+            })
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let mut held = Vec::new();
+        super::collect_free_vars(&self.sub.apply(ty), &mut held);
+        let env_vars = self.env.free_vars(&self.sub);
+        for id in open {
+            if !held.contains(&id) && !env_vars.contains(&id) {
+                self.bind_row_checked(id, EffectRow::empty())
+                    .map_err(|e| e.with_span(span))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn infer_app_spine<'e>(
+        &mut self,
+        expr: &'e Expr,
+        expected_result: Option<&Type>,
+        head: &'e Expr,
+        args: &[&'e Expr],
+        apps: &[&'e Expr],
+        head_ty: Type,
+        head_vars: std::ops::Range<u32>,
+    ) -> Result<Type, Diagnostic> {
+        let mut current_ty = head_ty.clone();
+        let mut deferred = Vec::<DeferredLambda<'e>>::new();
 
         // Effects performed by the saturated call must be emitted *after* every
         // deferred lambda argument has been inferred: a deferred lambda binds the

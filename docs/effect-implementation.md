@@ -187,8 +187,20 @@ differing at depth, an effectful function where a less effectful one is
 expected at a coercion position, and rows differing directly at a position
 that is not a coercion position. The spanless `unify` does not judge rows.
 
-Open rows (with a `..e` tail) are unaffected: a row variable is instantiated
-by unification at any depth.
+Open rows (with a `..e` tail) are instantiated by unification at any depth,
+with three exceptions at a coercion position, directly, where the rows are
+compared by inclusion (`subsume_rows`) instead of being made equal: a row
+holding a declared row variable (the caller chooses it), one created for
+`resume` (`slack_rows`), and a row variable of a callee whose arguments are
+being checked (`call_rows`). The last makes callbacks that share a row
+independent of each other: in `both (fun _ -> ()) (fun () -> reserve! 1)` with
+`both : (String -> Unit needs {..r}) -> (Unit -> String needs {..r}) -> ..`
+the pure callback does not fix `..r` to the empty row, and two callbacks may
+perform different effects, in either order. What an argument adds goes into
+the callee's row with room left for more (a fresh tail, itself a call row);
+once the call has been checked (`infer_app_chain_with_expected`), what is left
+open is closed to the empty row, unless the call's type or the environment
+still holds it (a partial application, a callback taken from a parameter).
 
 ### Absorption
 
@@ -548,6 +560,21 @@ of a callable:
   by `NodeId`.
 - `EvidenceReframePlan` is the single source-to-target slot mapping used by
   calls to named functions.
+
+A named function's user arity is the number of arrows of its type a call
+takes together (`util::abi_arrow_count`): up to and including the first arrow
+whose row performs something, and never fewer than the parameters its
+definition takes (its own and those of the lambdas its body is made of).
+Arrows before the first effectful one perform nothing, so taking them in one
+call changes nothing observable. The arrows after it may not be taken with it:
+`fun mk : Unit -> (Int -> Int) needs {E}` performs `E` when given `()`, so
+`mk ()` must run its body there, under the handlers there, and return the
+function; compiled to take both arguments, `mk ()` would build a partial
+application and run the body only when the result is called. A definition that
+names more parameters (`both x y = ..` at `Int -> (Int -> Int needs {E}) needs
+{F}`) performs nothing until it has them all and takes them together. The
+exported `CallableAbi` is computed by the defining module from its definitions
+(`codegen_info`), so importers agree with it.
 
 A named function's body indexes evidence using its declared `CallableAbi`,
 never the narrower set of effects that happened to be performed in that body.
@@ -1124,6 +1151,54 @@ installing `with` chooses the lifting at run time (`lift_for`). See
   resumes twice around an abort of the inner `with` loses its second
   resumption. A callback held inside other data is not recognised, and the
   operation is lifted.
+
+  This is a **soundness hole**: the value `resume` returns has the type of
+  the inner `with`'s computation, not the arm's answer type, so a program
+  that type-checks can crash. Only a `with` that is not fused (an arm uses
+  the value of its `resume`, aborts, or has `finally`) between the operation
+  and its handler, with an effectful callback, triggers it:
+
+  ```saga
+  effect Twice { fun twice : (Unit -> Int needs {..r}) -> Int needs {..r} }
+  effect Ask { fun ask : Unit -> Int }
+
+  handler describe for Twice {
+    twice f = {
+      let s = resume (f ())      # typed String, gets the inner with's Int
+      "got " <> s
+    }
+  }
+
+  fun body : Unit -> String needs {Twice}
+  body () = {
+    let v = (twice! (fun () -> ask! ()) + 1) with { ask () = { let r = resume 5; r } }
+    show (v + 100)
+  }
+
+  main () = dbg (body () with describe)   # runtime error: bad argument
+  ```
+
+  It is a scoped operation: the types say the callback's `..r` is handled
+  where the operation is performed (here by the inner `with`), while the
+  outer arm's `resume` must run outside that `with`. Both cannot hold without
+  weaving each inner handler through the callback, which changes the
+  callback's type and which Saga's types do not express. Re-installing the
+  inner handlers around the callback is not a fix either: an inner handler's
+  `resume` would then return the outer arm's result, the same confusion the
+  other way round. The options considered:
+
+  1. Allow only tail `resume` (or none) in an arm for an operation that
+     takes an effectful callback. In-place performance is then sound. Judged
+     an unnecessary limitation.
+  2. Give callbacks the semantics of OCaml and Koka: what a callback performs
+     goes to the handlers around the operation's handler, not to the `with`s
+     between the operation and its handler. The typechecker must then stop
+     such a `with` from discharging effects that arrive through an
+     operation's callback row (rows would track where an effect came from);
+     the runtime gets simpler (callback operations suspend like the others,
+     and the callback uses the evidence it is called with). Code relying on
+     an inner `with` handling a callback's effects stops type-checking;
+     whether any exists in the user projects has not been checked.
 
 #### Cost
 

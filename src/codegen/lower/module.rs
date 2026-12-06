@@ -109,20 +109,27 @@ impl<'a> Lowerer<'a> {
         } = annotation;
         let scheme = self.check_result.env.get(name);
         let resolved_ty = scheme.map(|scheme| self.check_result.sub.apply(&scheme.ty));
+        let source_arity = lower_params(params).len() + count_lambda_params(body);
+        let dict_count = scheme
+            .map(|scheme| util::dict_param_count(&scheme.constraints))
+            .unwrap_or(0);
+        // The arrows of the type the definition's own parameters cover
+        // (`params` includes elaborated `where` dictionaries).
+        let type_params = source_arity.saturating_sub(dict_count);
         if effects.is_empty()
             && let Some(ty) = resolved_ty.as_ref()
         {
-            effects = self.canonicalize_effects(util::arity_and_effects_from_type(ty).1);
+            effects =
+                self.canonicalize_effects(util::arity_and_effects_from_type_min(ty, type_params).1);
             param_absorbed_effects = util::param_absorbed_effects_from_type(ty)
                 .into_iter()
                 .map(|(idx, effects)| (idx, self.canonicalize_effects(effects)))
                 .collect();
         }
 
-        let source_arity = lower_params(params).len() + count_lambda_params(body);
         let declared_arity = resolved_ty
             .as_ref()
-            .map(|ty| util::arity_and_effects_from_type(ty).0)
+            .map(|ty| util::abi_arrow_count(ty, type_params))
             .unwrap_or(0);
         // Elaborated `where` dictionaries are leading parameters that the
         // declared type does not count. Importers derive the arity from the
@@ -130,17 +137,18 @@ impl<'a> Lowerer<'a> {
         // definition does too, so a binding with fewer source parameters
         // than its type eta-expands up to the arrow that carries its effects.
         let declared_arity = if declared_arity > 0 {
-            declared_arity
-                + scheme
-                    .map(|scheme| util::dict_param_count(&scheme.constraints))
-                    .unwrap_or(0)
+            declared_arity + dict_count
         } else {
             declared_arity
         };
         let base_arity = source_arity.max(declared_arity);
         let mut abi = resolved_ty
             .as_ref()
-            .map(|ty| CallableAbi::from_type(ty, |effects| self.canonicalize_effects(effects)))
+            .map(|ty| {
+                CallableAbi::from_type_min(ty, type_params, |effects| {
+                    self.canonicalize_effects(effects)
+                })
+            })
             .unwrap_or_else(|| {
                 if effects.is_empty() {
                     CallableAbi::pure(base_arity)
