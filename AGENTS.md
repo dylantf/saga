@@ -122,7 +122,7 @@ Typechecker tests use `check(src)` which loads the prelude then checks the sourc
 
 ## Language Design Notes
 
-- **There are no zero-argument functions.** Every function takes at least one parameter. If a function has no meaningful input, it takes `Unit`: `fun foo : Unit -> Unit` / `foo () = ...`, called as `foo ()`. Think of `()` as the value that triggers execution. Do NOT add zero-arity cases in the compiler - this is intentional, not a gap. See `docs/const-bindings.md` for the design rationale.
+- **Zero-arity functions exist; there are no const bindings.** A top-level definition with no parameters (`fun answer : Int` / `answer = 42`) is a zero-arity function, compiled to an Erlang `answer/0`, and its body runs every time the name is referenced, effects included. To pass a computation around without running it, give it a `Unit` parameter (`load () = ...`, called as `load ()`); to evaluate something once, bind it with a local `let`. There is no top-level `let` (it is a parse error) and no `val`/const form.
 
 ## Code Conventions
 
