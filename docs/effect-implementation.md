@@ -1152,6 +1152,54 @@ installing `with` chooses the lifting at run time (`lift_for`). See
   resumption. A callback held inside other data is not recognised, and the
   operation is lifted.
 
+  This is a **soundness hole**: the value `resume` returns has the type of
+  the inner `with`'s computation, not the arm's answer type, so a program
+  that type-checks can crash. Only a `with` that is not fused (an arm uses
+  the value of its `resume`, aborts, or has `finally`) between the operation
+  and its handler, with an effectful callback, triggers it:
+
+  ```saga
+  effect Twice { fun twice : (Unit -> Int needs {..r}) -> Int needs {..r} }
+  effect Ask { fun ask : Unit -> Int }
+
+  handler describe for Twice {
+    twice f = {
+      let s = resume (f ())      # typed String, gets the inner with's Int
+      "got " <> s
+    }
+  }
+
+  fun body : Unit -> String needs {Twice}
+  body () = {
+    let v = (twice! (fun () -> ask! ()) + 1) with { ask () = { let r = resume 5; r } }
+    show (v + 100)
+  }
+
+  main () = dbg (body () with describe)   # runtime error: bad argument
+  ```
+
+  It is a scoped operation: the types say the callback's `..r` is handled
+  where the operation is performed (here by the inner `with`), while the
+  outer arm's `resume` must run outside that `with`. Both cannot hold without
+  weaving each inner handler through the callback, which changes the
+  callback's type and which Saga's types do not express. Re-installing the
+  inner handlers around the callback is not a fix either: an inner handler's
+  `resume` would then return the outer arm's result, the same confusion the
+  other way round. The options considered:
+
+  1. Allow only tail `resume` (or none) in an arm for an operation that
+     takes an effectful callback. In-place performance is then sound. Judged
+     an unnecessary limitation.
+  2. Give callbacks the semantics of OCaml and Koka: what a callback performs
+     goes to the handlers around the operation's handler, not to the `with`s
+     between the operation and its handler. The typechecker must then stop
+     such a `with` from discharging effects that arrive through an
+     operation's callback row (rows would track where an effect came from);
+     the runtime gets simpler (callback operations suspend like the others,
+     and the callback uses the evidence it is called with). Code relying on
+     an inner `with` handling a callback's effects stops type-checking;
+     whether any exists in the user projects has not been checked.
+
 #### Cost
 
 A fused `with` costs what it always did. A general one, on each entry:
