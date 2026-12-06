@@ -96,7 +96,24 @@ fun a -> { skip! (); fun b -> a + b }   => Fun(a, Fun(b, Int, {}), {Skip})
 ```
 
 The third one performs `Skip` when `a` is supplied, before the inner lambda
-exists, so it is not an `a -> b -> Int needs {Skip}`. Rows are compared arrow
+exists, so it is not an `a -> b -> Int needs {Skip}`.
+
+A call charges the row of **every arrow it applies**, not only the last
+one, once its deferred lambda arguments have bound the callee's row
+variables. For a curried signature only the innermost arrow has a row, but a
+function that returns a function (`Unit -> (Int -> Int) needs {E}`) performs
+`E` on its first arrow, and `let f = mk ()` must charge it although the
+result is a function.
+
+An effect operation is typed the same way: `fun step : A -> B -> C needs
+{..r}` of effect `Saga` gives `step!` the type `A -> B -> C needs {Saga, ..r}`,
+the operation's effect and its own `needs` on the innermost arrow. The call
+that saturates it charges them; `step!` written as a value (passed to
+`List.map`, returned) is typed like `fun a b -> step! a b`, so the effect
+travels with the value and is charged where it is called. Its closure finds
+the handler in the evidence it is called with
+(`lower_eta_reduced_effect_op_ref`). An operation without parameters is
+performed where it is written. Rows are compared arrow
 by arrow by the effect-row rule at coercion positions (see "Effect
 Subtyping" below). A local
 multi-clause function (`let go 0 = ..` / `let go m = ..`) gets the union of
@@ -118,8 +135,8 @@ How effects compose at each expression form:
 | Expression                   | Value type                       | Effect row                                        |
 | ---------------------------- | -------------------------------- | ------------------------------------------------- |
 | Literal, Var, Constructor    | the value's type                 | empty                                             |
-| `log! "hello"` (effect call) | op return type                   | `{Log}`                                           |
-| `f x` (application)          | return type                      | func_effs + arg_effs + callee_row (at saturation) |
+| `log! "hello"` (effect call) | op return type                   | `{Log}`, from the arrow the call applies          |
+| `f x` (application)          | return type                      | func_effs + arg_effs + rows of the applied arrows |
 | `{ a; b; c }` (block)        | type of `c`                      | merge of all statement effects                    |
 | `if c then a else b`         | unified branch type              | merge of cond + both branches                     |
 | `case x { ... }`             | unified arm type                 | merge of scrutinee + all arms                     |

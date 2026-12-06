@@ -9656,3 +9656,107 @@ go param = {{
     ))
     .unwrap();
 }
+
+/// Where a call charges what it performs: an operation's effect and its
+/// `needs` on the arrow that saturates it, and every arrow a call applies.
+/// Each case is a function `go` declared with `needs {Saga}` only, whose
+/// body reaches `Inv` through the shape named; all must be rejected for
+/// using `Inv` undeclared.
+#[test]
+fn calls_charge_the_row_of_every_arrow_they_apply() {
+    let prelude = "effect Inv {
+  fun reserve : Int -> String
+  fun release : String -> Unit
+}
+effect Saga {
+  fun step1 : (action: Unit -> a needs {..r}) -> a needs {..r}
+  fun step_n : (action: Unit -> a needs {..r}) -> (n: Int) -> a needs {..r}
+  fun step2 : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a needs {..r}
+  fun step_rs : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..s}) -> a needs {..r, ..s}
+  fun step_late : (n: Int) -> (action: Unit -> a needs {..r}) -> a needs {..r}
+}
+fun both : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a needs {..r}
+both action undo = {
+  let x = action ()
+  undo x
+  x
+}
+fun mk : Unit -> (Int -> Int) needs {Inv}
+mk () = {
+  let _ = reserve! 1
+  fun n -> n
+}
+";
+    let cases = [
+        ("op, one callback", "step1! (fun () -> reserve! 1)"),
+        (
+            "op, callback then value",
+            "step_n! (fun () -> reserve! 1) 3",
+        ),
+        (
+            "op, two callbacks",
+            "step2! (fun () -> reserve! 1) (fun _ -> ())",
+        ),
+        (
+            "op, two rows",
+            "step_rs! (fun () -> reserve! 1) (fun _ -> ())",
+        ),
+        (
+            "op, value then callback",
+            "step_late! 3 (fun () -> reserve! 1)",
+        ),
+        (
+            "function, op passed by reference",
+            "both (fun () -> \"s\") release!",
+        ),
+        (
+            "op passed by reference to a callback",
+            "step2! (fun () -> \"s\") release!",
+        ),
+        (
+            "call returning a function",
+            "{\n  let f = mk ()\n  show (f 1)\n}",
+        ),
+        ("call returning a function, applied", "show ((mk ()) 1)"),
+    ];
+    for (what, body) in cases {
+        let src = format!("{prelude}fun go : Unit -> String needs {{Saga}}\ngo () = {body}\n");
+        let err = match check(&src) {
+            Ok(_) => panic!("{what}: `go` was accepted though it performs Inv"),
+            Err(err) => err,
+        };
+        assert!(
+            err.message.contains("Inv") && err.message.contains("not declared"),
+            "{what}: expected `go` to be rejected for using Inv, got: {}",
+            err.message
+        );
+    }
+}
+
+/// An operation written as a value performs its effect when the value is
+/// called, so its arrow carries the effect, as `fun s -> release! s` would.
+/// It cannot be returned as a pure function.
+#[test]
+fn an_operation_used_as_a_value_carries_its_effect() {
+    let src = "effect Inv {
+  fun release : String -> Int
+}
+fun grab : Unit -> (String -> Int)
+grab () = release!
+";
+    let err = check(src).err().expect("a pure arrow for `release!`");
+    assert!(
+        err.message.contains("uses {Inv}"),
+        "expected a row mismatch naming Inv, got: {}",
+        err.message
+    );
+    check(
+        "effect Inv {
+  fun release : String -> Int
+}
+fun grab : Unit -> (String -> Int needs {Inv})
+grab () = release!
+",
+    )
+    .unwrap();
+}

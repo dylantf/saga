@@ -9398,3 +9398,42 @@ fn parse_error_in_imported_module_is_located_in_that_module() {
     assert_eq!(origin.via, vec!["A".to_string()]);
     assert_eq!(origin_text(origin), "]");
 }
+
+/// An operation written as a value performs its effect when the value is
+/// called, under the handler installed there: returned out of the `with`
+/// it was written under, or passed to a higher-order function, it reaches
+/// the handler of its caller (7, not 42).
+#[test]
+fn operation_used_as_a_value_performs_where_it_is_called() {
+    check_result_int(
+        "operation_value_performs_where_called",
+        r#"module Main
+
+effect Inv { fun release : String -> Int }
+
+handler h42 for Inv {
+  release _ = resume 42
+}
+
+handler h7 for Inv {
+  release _ = resume 7
+}
+
+fun grab : Unit -> (String -> Int needs {Inv}) needs {Inv}
+grab () = {
+  let _ = release! "warm"
+  release!
+}
+
+fun total : List String -> Int needs {Inv}
+total xs = List.foldl (fun acc x -> acc + x) 0 (List.map release! xs)
+
+pub fun result : Unit -> Int
+result () = {
+  let f = (grab () with h42)
+  (f "x" with h7) * 100 + (total ["a", "b"] with h7)
+}
+"#,
+        714,
+    );
+}
