@@ -1024,7 +1024,7 @@ impl Checker {
             effects: canonical_effects,
             effect_entries: applied_effects,
             return_type: handler_return_type,
-            needs_effects: all_handler_effs,
+            needs_effects: all_handler_effs.clone(),
             forall,
             arm_spans,
             where_constraints,
@@ -1036,9 +1036,10 @@ impl Checker {
             self.handlers.insert(format!("{}.{}", module, name), info);
         }
 
-        // Build Handler type from the effects this handler handles.
-        // E.g. `handler h for Log` -> Con("Handler", [Con("Log", [])])
-        // E.g. `handler h for State Int` -> Con("Handler", [Con("State", [Int])])
+        // Build Handler type from the effects this handler handles and what
+        // its arms perform, which the `with` installing it provides.
+        // E.g. `handler h for Log` -> `Handler Log`
+        // E.g. `handler h for State Int needs {IO}` -> `Handler (State Int) needs {IO}`
         let handler_effect_types: Vec<Type> = effect_names
             .iter()
             .map(|e| {
@@ -1046,10 +1047,7 @@ impl Checker {
                 Type::Con(self.canonical_effect_name(&e.name), type_args)
             })
             .collect();
-        let handler_ty = Type::Con(
-            crate::typechecker::canonicalize_type_name("Handler").into(),
-            handler_effect_types,
-        );
+        let handler_ty = Type::handler(handler_effect_types, all_handler_effs);
 
         // Put the handler name in the env so it can be referenced
         self.env.insert_with_def(

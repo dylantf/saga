@@ -112,7 +112,7 @@ impl<'a> Lowerer<'a> {
                     (Some(frame), k) => {
                         self.arm_reroots = true;
                         let k = k.unwrap_or_else(|| self.identity_return_lambda());
-                        evidence::meta_reroot(resumed, CExpr::Var(frame), k)
+                        evidence::meta_reroot(self.abort_ref_value(), CExpr::Var(frame), resumed, k)
                     }
                     (None, Some(k)) => evidence::meta_mbind(resumed, k, self.abort_ref_value()),
                     (None, None) => resumed,

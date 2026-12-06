@@ -207,6 +207,9 @@ impl Checker {
                 ast::TypeExpr::Labeled { inner, .. } => {
                     collect_alias_refs(inner, local, scope, out);
                 }
+                ast::TypeExpr::HandlerNeeds { handler, .. } => {
+                    collect_alias_refs(handler, local, scope, out);
+                }
             }
         }
 

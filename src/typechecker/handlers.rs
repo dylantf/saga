@@ -227,6 +227,18 @@ impl Checker {
         )
     }
 
+    /// The `needs` of the handler value `name` in scope, from its type: what
+    /// its arms perform where it is installed.
+    fn handler_value_needs(&mut self, name: &str) -> Option<EffectRow> {
+        let ty = self.env.get(name)?.ty.clone();
+        match self.sub.apply(&ty) {
+            Type::Con(con, args) if super::is_handler_type_name(&con) => {
+                super::handler_needs_of(&args).cloned()
+            }
+            _ => None,
+        }
+    }
+
     /// The effects named by a `Handler (...)` type, as row entries.
     fn handler_type_entries(&mut self, ty: &Type) -> Vec<EffectEntry> {
         let resolved = self.sub.apply(ty);
@@ -445,9 +457,10 @@ impl Checker {
                             let entries = self.handler_type_entries(&ty);
                             let known = match self.sub.apply(&ty) {
                                 Type::Con(name, args) => {
-                                    name == super::canonicalize_type_name("Handler")
-                                        && !args.is_empty()
-                                        && entries.len() == args.len()
+                                    let effects = super::handler_effect_args(&args);
+                                    super::is_handler_type_name(&name)
+                                        && !effects.is_empty()
+                                        && entries.len() == effects.len()
                                 }
                                 _ => false,
                             };
@@ -498,6 +511,14 @@ impl Checker {
                         format!("undefined handler: {}", named.name),
                     ));
                 }
+                // A handler value (a handler expression, what a factory
+                // returned, a parameter) performs what its type's `needs`
+                // says, here, where it is installed. A declared handler's are
+                // its declaration's.
+                let value_needs = match self.handlers.get(&resolved_name) {
+                    Some(info) if !info.built => None,
+                    _ => self.handler_value_needs(&resolved_name),
+                };
                 if let Some(handler_info) = self.handlers.get(&resolved_name).cloned() {
                     if let Some((param_ty, ret_ty)) = &handler_info.return_type {
                         let mapping = handler_mapping.clone();
@@ -559,21 +580,24 @@ impl Checker {
                         }
 
                         // Merge handler's needs effects into remaining, with fresh vars applied
-                        let fresh_needs = EffectRow {
-                            effects: handler_info
-                                .needs_effects
-                                .effects
-                                .iter()
-                                .map(|entry| super::EffectEntry {
-                                    name: entry.name.clone(),
-                                    args: entry
-                                        .args
-                                        .iter()
-                                        .map(|t| Self::replace_vars(t, &mapping))
-                                        .collect(),
-                                })
-                                .collect(),
-                            tails: vec![],
+                        let fresh_needs = match &value_needs {
+                            Some(needs) => needs.clone(),
+                            None => EffectRow {
+                                effects: handler_info
+                                    .needs_effects
+                                    .effects
+                                    .iter()
+                                    .map(|entry| super::EffectEntry {
+                                        name: entry.name.clone(),
+                                        args: entry
+                                            .args
+                                            .iter()
+                                            .map(|t| Self::replace_vars(t, &mapping))
+                                            .collect(),
+                                    })
+                                    .collect(),
+                                tails: vec![],
+                            },
                         };
                         let final_effs =
                             self.merge_rows(&remaining_effs, &fresh_needs, with_span)?;
@@ -604,11 +628,10 @@ impl Checker {
                         }
                         Ok(self.sub.apply(&fresh_ret))
                     } else {
-                        let final_effs = self.merge_rows(
-                            &remaining_effs,
-                            &handler_info.needs_effects,
-                            with_span,
-                        )?;
+                        let needs = value_needs
+                            .clone()
+                            .unwrap_or_else(|| handler_info.needs_effects.clone());
+                        let final_effs = self.merge_rows(&remaining_effs, &needs, with_span)?;
                         self.emit_effects(&final_effs, with_span)?;
                         if handler_info.return_type.is_none()
                             && !handler_info.effects.is_empty()
@@ -627,7 +650,11 @@ impl Checker {
                         Ok(expr_ty)
                     }
                 } else {
-                    self.emit_effects(&remaining_effs, with_span)?;
+                    let final_effs = match &value_needs {
+                        Some(needs) => self.merge_rows(&remaining_effs, needs, with_span)?,
+                        None => remaining_effs,
+                    };
+                    self.emit_effects(&final_effs, with_span)?;
                     Ok(expr_ty)
                 }
             }
@@ -1044,16 +1071,13 @@ impl Checker {
     /// (`static_handler_sites`). Elsewhere (an argument, a field) a `with`
     /// may know it only by its `Handler E` type, which says
     /// nothing about the answer type, so the handler must be uniform (see
-    /// `HandlerInfo::uniform`). A declared handler's `needs` are provided at
-    /// the `with` that names it; a `with` that has only a value provides
-    /// none, so such a handler may not need anything either. (A handler
-    /// expression's `needs` are taken where it is built.)
+    /// `HandlerInfo::uniform`). Its `needs` are in its type (`Handler E
+    /// needs {X}`), and the `with` that installs it provides them.
     pub(crate) fn check_handler_value(
         &self,
         expr_id: crate::ast::NodeId,
         info: &super::HandlerInfo,
         what: &str,
-        declared: bool,
         span: Span,
     ) -> Result<(), Diagnostic> {
         if self.handler_alias_sites.contains(&expr_id) {
@@ -1068,25 +1092,6 @@ impl Checker {
             "it decides the type of the `with` that installs it (with a `return` clause, \
              or with what its arms return)"
                 .to_string()
-        } else if declared && !info.built && !info.needs_effects.effects.is_empty() {
-            let mut names: Vec<String> = info
-                .needs_effects
-                .effects
-                .iter()
-                .map(|e| self.prettify_effect_entry(e))
-                .collect();
-            names.sort();
-            let names = names.join(", ");
-            return Err(Diagnostic::error_at(
-                span,
-                format!(
-                    "{what} cannot be used as a `Handler` value here: it needs {{{names}}}, \
-                     which only a `with` that names it provides. A `with` given a handler only \
-                     by its type cannot account for that. Install it with `with` directly, or \
-                     build it as a handler expression (`handler for ... needs {{{names}}} \
-                     {{ ... }}`), which takes those effects where it is built"
-                ),
-            ));
         } else {
             return Ok(());
         };

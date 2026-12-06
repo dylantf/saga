@@ -194,24 +194,25 @@ performs operations of direct handlers further out.
 
 ## The remaining gaps
 
-- **Operations that carry a callback, or of more than seven arguments**,
-  are still performed in place with the captured frame's handler. A
-  resumption rerouted to another frame therefore still sends such an
-  operation to the handler it was captured under (a `scope!` with an
-  effectful callback gave 141 for 1140). Unchanged otherwise.
-- **`run` sites inside a rerouted resumption** (a `finally` cleanup,
-  `catch_panic`, a spawned process via `run_process`, `apply_n`) bind with
-  `[run]`, which dispatches to the captured frame. A cleanup or a spawned
-  process that performs an outer operation reaches the handler the
-  computation was captured under. Passing the frame there would need it at
-  those sites; not attempted.
-- **Arms of a handler value** still perform against the frame where the
-  value was built. Unchanged.
-- **`finally` regions resumed in another process** are still cleaned up
-  only by the process that entered them. Unchanged.
-- **Quadratic meta continuations.** Each non-tail `resume` that suspends
-  adds a frame to `Mk`, and `pending/1`, `owns_aborts/1` and now
-  `handler_for/4` scan it. A loop that performs, under an outer handler of
-  the shape `{ let r = resume x; r }`, one operation per step inside a
-  delimited `with` is quadratic in the number of steps. Pre-existing; the
-  new scan does not change the order.
+Since closed (see `docs/effect-implementation.md`):
+
+- **Operations that carry a callback, or of more than seven arguments**, and
+  **`run` sites inside a rerouted resumption** (a `finally` cleanup,
+  `catch_panic`, a spawned process, `apply_n`) went to the handler the
+  computation was captured under. While code of a rerouted computation runs,
+  the process dictionary now maps its `with` to the frame it runs in, and
+  an operation performed in place or at a `run` site takes its handler from
+  there; a spawned process starts with the spawning process's bindings.
+  Operations of more than seven arguments are lifted like the others.
+- **`finally` regions resumed in another process** were cleaned up only by
+  the process that entered them, whenever its handler returned. Resuming
+  such a computation in another process now panics.
+- **Quadratic loops.** A loop of non-tail resumes was quadratic twice over:
+  every abort took a stack trace, whose cost grows with the stack, and the
+  meta continuation was walked at every step. Aborts now carry no trace, and
+  the meta continuation keeps where it ends and which regions it holds next
+  to its frames.
+- **Arms of a handler value** performed against the frame where the value
+  was built, in place. A handler value's `needs` are now part of its type
+  (`Handler E needs {X}`) and provided where it is installed, and its arms
+  perform in the installing `with`'s lifted frame.

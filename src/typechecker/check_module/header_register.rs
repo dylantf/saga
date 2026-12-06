@@ -359,7 +359,12 @@ impl Checker {
     ) -> Type {
         match ty {
             HeaderTypeExpr::Named(name) => {
-                Type::Con(self.resolve_header_type_name(name, scope), Vec::new())
+                let resolved = self.resolve_header_type_name(name, scope);
+                if crate::typechecker::is_handler_type_name(&resolved) {
+                    Type::handler(vec![], EffectRow::closed(vec![]))
+                } else {
+                    Type::Con(resolved, Vec::new())
+                }
             }
             HeaderTypeExpr::Var(name) => {
                 if let Some((_, id)) = params.iter().find(|(param, _)| param == name) {
@@ -375,6 +380,14 @@ impl Checker {
                 let func_ty = self.header_type_expr_to_type(func, params, scope);
                 let arg_ty = self.header_type_expr_to_type(arg, params, scope);
                 match func_ty {
+                    Type::Con(name, mut args)
+                        if crate::typechecker::is_handler_type_name(&name)
+                            && crate::typechecker::handler_needs_of(&args).is_some() =>
+                    {
+                        let at = args.len() - 1;
+                        args.insert(at, arg_ty);
+                        Type::Con(name, args)
+                    }
                     Type::Con(name, mut args) => {
                         args.push(arg_ty);
                         Type::Con(name, args)
@@ -407,6 +420,20 @@ impl Checker {
             }
             HeaderTypeExpr::Labeled { inner, .. } => {
                 self.header_type_expr_to_type(inner, params, scope)
+            }
+            HeaderTypeExpr::HandlerNeeds {
+                handler,
+                effects,
+                effect_row_vars,
+            } => {
+                let handler_ty = self.header_type_expr_to_type(handler, params, scope);
+                let row = self.header_effect_row(effects, effect_row_vars, params, scope);
+                match handler_ty {
+                    Type::Con(name, args) if crate::typechecker::is_handler_type_name(&name) => {
+                        Type::handler(crate::typechecker::handler_effect_args(&args).to_vec(), row)
+                    }
+                    other => other,
+                }
             }
         }
     }

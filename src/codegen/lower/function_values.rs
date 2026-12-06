@@ -69,16 +69,21 @@ impl<'a> Lowerer<'a> {
             params.push(param);
         }
 
-        // The typechecker attributes the operation's effect to the place the
-        // reference is written, and gives the reference the operation's own
-        // function type. So the closure captures the handler in scope here.
-        // If that type is effectful (the operation has its own `needs`), the
-        // value is a tagged closure and the handler resumes into the
-        // caller's continuation; otherwise it is a bare fun.
-        let handler_expr = self.evidence_op_lookup(&applied_effect, op_name);
+        // The typechecker gives the reference the type of its eta
+        // expansion, `fun x -> op! x`: the operation's effect is on its
+        // arrow. So the value is a tagged closure that finds the handler in
+        // the evidence it is called with, as an effectful lambda does, and
+        // the handler resumes into the caller's continuation.
         if self.value_repr_of(node_id) == Some(crate::codegen::runtime_shape::ValueRepr::Tagged) {
+            let evidence_param = self.fresh();
             let return_k = "_ReturnK".to_string();
-            params.push(self.fresh());
+            let saved_evidence = self.current_evidence.replace(super::EvidenceFrame::new(
+                evidence_param.clone(),
+                super::tagged::tag_only_abi(),
+            ));
+            let handler_expr = self.evidence_op_lookup(&applied_effect, op_name);
+            self.current_evidence = saved_evidence;
+            params.push(evidence_param);
             params.push(return_k.clone());
             runtime_args.push(CExpr::Var(return_k));
             return Some(super::tagged::tag_cps(CExpr::Fun(
@@ -86,6 +91,9 @@ impl<'a> Lowerer<'a> {
                 Box::new(CExpr::Apply(Box::new(handler_expr), runtime_args)),
             )));
         }
+        // A reference whose value has a pure representation uses the
+        // handler in scope where it is written.
+        let handler_expr = self.evidence_op_lookup(&applied_effect, op_name);
         let return_value = self.fresh();
         runtime_args.push(CExpr::Fun(
             vec![return_value.clone()],

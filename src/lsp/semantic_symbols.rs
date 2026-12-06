@@ -387,6 +387,14 @@ fn add_type_expr_symbols(
         ast::TypeExpr::Labeled { inner, .. } => {
             add_type_expr_symbols(index, uri, line_index, source, inner, check);
         }
+        ast::TypeExpr::HandlerNeeds {
+            handler, effects, ..
+        } => {
+            add_type_expr_symbols(index, uri, line_index, source, handler, check);
+            for effect in effects {
+                add_effect_ref_symbol(index, uri, line_index, source, effect, check);
+            }
+        }
         ast::TypeExpr::Var { .. } => {}
     }
 }

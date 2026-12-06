@@ -96,7 +96,24 @@ fun a -> { skip! (); fun b -> a + b }   => Fun(a, Fun(b, Int, {}), {Skip})
 ```
 
 The third one performs `Skip` when `a` is supplied, before the inner lambda
-exists, so it is not an `a -> b -> Int needs {Skip}`. Rows are compared arrow
+exists, so it is not an `a -> b -> Int needs {Skip}`.
+
+A call charges the row of **every arrow it applies**, not only the last
+one, once its deferred lambda arguments have bound the callee's row
+variables. For a curried signature only the innermost arrow has a row, but a
+function that returns a function (`Unit -> (Int -> Int) needs {E}`) performs
+`E` on its first arrow, and `let f = mk ()` must charge it although the
+result is a function.
+
+An effect operation is typed the same way: `fun step : A -> B -> C needs
+{..r}` of effect `Saga` gives `step!` the type `A -> B -> C needs {Saga, ..r}`,
+the operation's effect and its own `needs` on the innermost arrow. The call
+that saturates it charges them; `step!` written as a value (passed to
+`List.map`, returned) is typed like `fun a b -> step! a b`, so the effect
+travels with the value and is charged where it is called. Its closure finds
+the handler in the evidence it is called with
+(`lower_eta_reduced_effect_op_ref`). An operation without parameters is
+performed where it is written. Rows are compared arrow
 by arrow by the effect-row rule at coercion positions (see "Effect
 Subtyping" below). A local
 multi-clause function (`let go 0 = ..` / `let go m = ..`) gets the union of
@@ -118,8 +135,8 @@ How effects compose at each expression form:
 | Expression                   | Value type                       | Effect row                                        |
 | ---------------------------- | -------------------------------- | ------------------------------------------------- |
 | Literal, Var, Constructor    | the value's type                 | empty                                             |
-| `log! "hello"` (effect call) | op return type                   | `{Log}`                                           |
-| `f x` (application)          | return type                      | func_effs + arg_effs + callee_row (at saturation) |
+| `log! "hello"` (effect call) | op return type                   | `{Log}`, from the arrow the call applies          |
+| `f x` (application)          | return type                      | func_effs + arg_effs + rows of the applied arrows |
 | `{ a; b; c }` (block)        | type of `c`                      | merge of all statement effects                    |
 | `if c then a else b`         | unified branch type              | merge of cond + both branches                     |
 | `case x { ... }`             | unified arm type                 | merge of scrutinee + all arms                     |
@@ -840,14 +857,19 @@ Inside a `with`, CPS code returns one of two things:
   handled computation has a value": the code after `resume` in the arms that
   resumed, then `k`.
 
-`Mk` is `k` itself (a fun) or a list of frames ending in it: `{k, Ref, F}`
-for the code after a `resume` in an arm of the `with` `Ref`, `{fin, Key}` for
-the end of a `finally` region, `{held, Keys}` for regions a suspension
-carried out of themselves (below), `run` in place of `k` at a `run` site, or
-`{reroot, Frame, F}` in place of `k` at a `resume` in another frame (below).
-`bind(V, Mk)` runs the frames in order; `bind({'$saga_meta', M}, Mk)` is
-`M(Mk)`; `mbind(S, F, Ref)` puts `{k, Ref, F}` in front of the `Mk` a
-suspension gets.
+`Mk` is `k` itself (a fun) or frames to run in order and then a last
+continuation: `{k, Ref, F}` for the code after a `resume` in an arm of the
+`with` `Ref`, `{fin, Key}` for the end of a `finally` region, `{held, Keys}`
+for regions a suspension carried out of themselves (below); last, `k`, or
+`run` in place of `k` at a `run` site, or `{reroot, Ref, Frame, F}` in
+place of `k` at a `resume` in another frame (below). `bind(V, Mk)` runs the
+frames in order; `bind({'$saga_meta', M}, Mk)` is `M(Mk)`; `mbind(S, F,
+Ref)` puts `{k, Ref, F}` in front of the `Mk` a suspension gets. Frames are
+only ever put in front, so `Mk` is kept as `{mk, Frames, Last, Keys}`, with
+the last continuation and the keys of the open regions next to the frames:
+what the bridge asks of a meta continuation (where it ends, which regions
+it is inside of) takes constant time, not a walk of frames that grow by one
+for every non-tail `resume` that suspends.
 
 - **Lifting.** `lift_evidence(Ev, Ref)` wraps the operations of the
   inherited frame: `fun (Args, K1) -> {'$saga_meta', fun (Mk) -> Op(Args,
@@ -893,7 +915,11 @@ abort is explicit: each `with` of the general lowering makes a reference
 `Ref` on entry, and the tail of an arm that is not a `resume` (and does not
 keep the continuation in a value it returns, such as `fun s -> (resume s)
 s`) is given the abort continuation `fun (V) -> abort(Ref, Tag, V)`, which
-throws `{'$saga_abort', Ref, Tag, V}`. It is caught wherever the `with`
+throws `{'$saga_abort', Ref, Tag, V}`. The throw carries no stack trace
+(`erlang:raise(throw, _, [])`): it is control flow, and taking a trace costs
+time in proportion to the depth of the stack, which grows by a frame for
+every `resume` whose value is used, so a loop of such resumes whose arms
+abort (`{ let r = resume i; r }`) was quadratic. It is caught wherever the `with`
 delimits the computation, and its value is then the value of the handled
 computation at that point:
 
@@ -918,15 +944,22 @@ does not grow the stack.
 A `run` site (below) does not delimit any `with`: `resume_into` and the
 frames do not catch an abort whose `Mk` ends in `run`, and it goes on to its
 `with`. `catch_panic` re-raises an abort. A spawned process runs its
-computation through `run_process`; an abort arriving there belongs to a
-`with` of the process that spawned it and cannot be delivered, so it becomes
+computation through `run_process` (in the fun `process_thunk` makes); an
+abort arriving there belongs to a `with` of the process that spawned it and
+cannot be delivered, so it becomes
 a panic: "the handler of effect `E` aborted in a process spawned inside its
 `with`: an abort cannot cross a process boundary".
 
 Handler values only known at runtime use this lowering too. A handler value
-is a function of the abort reference of the `with` that installs it,
-`fun (Ref) -> {Ops..., Return}`, so that its arms throw with that `with`'s
-reference.
+is a function of the abort reference of the `with` that installs it and of
+that `with`'s lifted frame, `fun (Ref, Frame) -> {Ops..., Return}`, made
+into its tuple by `install_handler(Value, Ref, Frame)`: its arms throw with
+that `with`'s reference, and perform what they perform in its lifted frame,
+like the arms of an inline handler. That is the frame of the place it is
+installed, where its type's `needs` are provided (`Handler E needs {X}`);
+the installing function's layout is unknown where the value is built, so
+the arms find their effects in the frame by tag (an open ABI with no static
+slots).
 
 #### `finally`
 
@@ -956,6 +989,20 @@ handler further out (a generator, state passing) keeps its regions open
 until it is resumed and finishes. In an arm that does not resume, the
 cleanup runs before the abort. The cleanup is called by the runtime, which
 needs a plain value: it is a `run` site.
+
+A region belongs to the process that entered it: its key records that
+process (`{Pid, Ref}`), and its cleanup is in that process's dictionary. A
+computation inside open regions resumed by another process (a handler that
+passes its continuation to `async!` or `spawn!`) cannot go on there, since
+nothing there could clean them up: `resume_into` panics before running any
+of it ("a computation inside a `finally` block was resumed in another
+process"). The regions are left to their owner, under the rules above: if
+the owner waits for the other process (`await!`), the panic reaches it and
+ends them; if its handler returns instead, that is an abort, which ends
+them. A computation that moves to another process with no region open is
+unaffected. All the regions of one meta continuation were entered by one
+process (a computation that moved with a region open got no further), so
+only the innermost key is checked.
 
 #### The optimisation: fusing `k` into the handled computation
 
@@ -1009,7 +1056,19 @@ meta continuation has grown, and it would have to reach a continuation
 closure built when the operation was performed, through the outer arm's
 code, which was compiled without it. Everything the callback itself
 performs is lifted and bound as usual. An arm for such an operation that
-aborts throws through the inner `with` like any other abort.
+aborts throws through the inner `with` like any other abort. Which handler
+performs it is decided as for a suspension: the one the computation of the
+`with` currently runs under (`current_handler/4`, below).
+
+#### Operations of many arguments
+
+`lift_op/4` makes a lifted operation a fun of the same arity, one clause
+per arity, up to seven arguments and the continuation. An operation of more
+is lifted into a tuple `{'$saga_lifted', Op, Ref, Tag, I}`, and the code
+performing an operation of more than seven runtime arguments (trait
+dictionaries of its `where` clause included) calls it through
+`apply_op(Op, [Args..., K])`, which takes either form
+(`evidence::apply_op`).
 
 #### A `resume` in another frame
 
@@ -1022,45 +1081,49 @@ runs in that `with`'s frame. Handlers are deep: the resumed computation's
 `with` is installed again at the `resume`, and what it performs that its
 `with` does not handle goes to the handlers *there*.
 
-So at such a `resume` the lowerer emits `reroot(R, Frame, F)` in place of
-`mbind` (`lower_tail`, `ExprKind::Resume`: the current frame is not
-`current_arm_frame`). `R` is the resumed computation's result, its own
-aborts caught as for any non-tail `resume`; `F` is the rest. A value goes
-to `F`; a suspension is bound with the meta continuation `[{reroot, Frame,
-F}]`, and a lifted operation whose meta continuation ends in a `reroot`
-takes its handler from `Frame` (by tag and operation index) instead of the
-frame it lifted. Its continuation is the usual `resume_into`, so the later
+So at such a `resume` the lowerer emits `reroot(Ref, Frame, fun () -> R
+end, F)` in place of `mbind` (`lower_tail`, `ExprKind::Resume`: the current
+frame is not `current_arm_frame`). `Ref` is the abort reference of the
+arm's `with`; `R` resumes the computation, its own aborts caught as for any
+non-tail `resume`; `F` is the rest. A value goes to `F`; a suspension is
+bound with the meta continuation ending in `{reroot, Ref, Frame, F}`, and a
+lifted operation whose meta continuation ends in a `reroot` takes its
+handler from `Frame` (by tag and operation index) instead of the frame it
+lifted. Its continuation is the usual `resume_into`, so the later
 suspensions of that resumption go to the same frame. Called while the
 `with`'s binder is still pending (a resuming closure called in the arm),
 the frame is the arm's lifted one, whose operation suspends again, to that
 binder: nothing else is needed.
 
+Not everything the resumed computation performs suspends to a meta
+continuation: an operation that carries a callback is performed in place,
+and a `run` site binds with `run`. Both find their handler through
+`current_handler/4`: while code of the computation of the `with` `Ref`
+runs rerooted (`R` above; `K(V)` in a `resume_into`, and the frames `bind`
+runs, whose meta continuation ends in `{reroot, Ref, Frame, F}`), the
+process dictionary maps `Ref` to `Frame` (`rerooted/3`, `'$saga_reroots'`),
+and an operation of an entry lifted by `Ref` takes its handler from there.
+The binding covers only that extent, which a suspension leaves, and is
+restored after it; a later resumption sets it again. A spawned process
+starts with the bindings of the process that spawned it (`process_thunk`),
+and `saga_runtime:apply_n/2` binds with `run` like the other sites.
+
 A direct entry would be called where the operation is performed, from the
 frame the computation was captured with. A `with` whose arms contain such
 a `resume` therefore lifts every entry (`lift_all_evidence`), decided while
 its arms are lowered (`arm_reroots`). The arms of a handler value are
-lowered where it is built; such a value's tuple ends in the atom `reroot`
-and the installing `with` chooses the lifting at run time (`lift_for`). See
+lowered where it is built; such a value is `{reroot, Fun}`, and the
+installing `with` chooses the lifting at run time (`lift_for`). See
 `docs/planning/escaping-resumptions.md`.
 
 #### Known gaps
 
-- An operation that carries a callback, or of more than seven arguments, is
-  performed in place: its handler further out runs on top of the inner
-  `with`. An arm for it that uses the value of its `resume` sees the extent
-  of the inner `with`, and one that resumes twice around an abort of the
-  inner `with` loses its second resumption. A callback held inside other
-  data is not recognised, and the operation is lifted. Performed by a
-  resumption running in another frame (above), such an operation still goes
-  to the handler of the frame the computation was captured with.
-- A `run` site inside a resumption running in another frame (a `finally`
-  cleanup, `catch_panic`, a spawned process, `apply_n`) binds what it
-  suspends against the frame the computation was captured with.
-- The arms of a handler *value* perform outer operations against the frame
-  where the value was built, not the lifted one.
-- A `finally` region whose computation is resumed in another process is
-  cleaned up only in the process that entered it (the cleanup is kept in
-  that process's dictionary).
+- An operation that carries a callback is performed in place: its handler
+  further out runs on top of the inner `with`. An arm for it that uses the
+  value of its `resume` sees the extent of the inner `with`, and one that
+  resumes twice around an abort of the inner `with` loses its second
+  resumption. A callback held inside other data is not recognised, and the
+  operation is lifted.
 
 #### Cost
 
@@ -1207,13 +1270,13 @@ nested `with` semantics; the native interop happens inside the handler body.
 - `codegen/lower/calls.rs` -- consumes planned call `CallableAbi` values, executes `EvidenceReframePlan` for calls to known functions, and lowers calls through function values.
 - `codegen/lower/effects/ops.rs` -- resolves static or dynamic operation slots through `EvidenceAbi`.
 - `codegen/lower/effects/with.rs` -- installs handlers through `EvidenceInstallPlan` and updates the active `EvidenceFrame`. Lowers the continuation of a `with`.
-- `codegen/lower/effects/handlers.rs` -- `with_handler_chains_continuation` (when the lowering may be fused); handler values as functions of the abort reference.
+- `codegen/lower/effects/handlers.rs` -- `with_handler_chains_continuation` (when the lowering may be fused); handler values as functions of the abort reference and the installing `with`'s lifted frame.
 - `codegen/lower/hof.rs` -- generated direct HOF entries for externally-direct callbacks.
 - `codegen/effect_position.rs` -- the position rule: the table of sub-expression positions, the effect predicate and the checker.
 - `codegen/normalize.rs`, `codegen/lower/anf.rs` -- value-normal form, and where it is applied and asserted.
 - `codegen/lower/exprs/` -- `lower_tail` (`return_k.rs`), `lower_block` (`blocks.rs`), `lower_expr` (`dispatch.rs`), `lower_handle_binding`, `is_handler_value`.
 - `codegen/lower/init.rs` -- registers local/imported `FunInfo` entries carrying `CallableAbi` plus non-ABI HOF parameter metadata.
-- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `bind/2`, `mbind/3`, `reroot/3`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1` and `run_process/1` for the continuation of a `with`, its aborts and `finally` regions.
+- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `install_handler/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
 
 ### Optimization Opportunities
 

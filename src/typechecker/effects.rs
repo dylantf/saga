@@ -815,6 +815,58 @@ impl Checker {
 
         let applied: Vec<Type> = tys.iter().map(|t| self.sub.apply(t)).collect();
 
+        // Handlers: the same effects handled, and what their arms perform the
+        // union of the branches' (one branch's handler may need less than
+        // another's; the `with` installing the result provides all of it).
+        // Rows may carry several tails, so the union binds nothing.
+        let handler_parts: Vec<(&[Type], &EffectRow)> = applied
+            .iter()
+            .filter_map(|t| match t {
+                Type::Con(name, args) if super::is_handler_type_name(name) => {
+                    super::handler_needs_of(args).map(|row| (super::handler_effect_args(args), row))
+                }
+                _ => None,
+            })
+            .collect();
+        if handler_parts.len() == applied.len() {
+            let effects: Vec<Type> = handler_parts[0].0.to_vec();
+            let others: Vec<Vec<Type>> = handler_parts[1..]
+                .iter()
+                .map(|(effs, _)| effs.to_vec())
+                .collect();
+            let rows: Vec<EffectRow> = handler_parts
+                .iter()
+                .map(|(_, row)| (*row).clone())
+                .collect();
+            for other in &others {
+                let left = Type::Con(
+                    super::canonicalize_type_name("Handler").into(),
+                    effects.clone(),
+                );
+                let right = Type::Con(
+                    super::canonicalize_type_name("Handler").into(),
+                    other.clone(),
+                );
+                self.unify_at(&left, &right, span)?;
+            }
+            let mut joined_row = EffectRow::empty();
+            for row in &rows {
+                let row = self.sub.apply_effect_row(row);
+                for entry in row.effects {
+                    if !joined_row.effects.contains(&entry) {
+                        joined_row.effects.push(entry);
+                    }
+                }
+                for tail in row.tails {
+                    if !joined_row.tails.contains(&tail) {
+                        joined_row.tails.push(tail);
+                    }
+                }
+            }
+            let effects = effects.iter().map(|t| self.sub.apply(t)).collect();
+            return Ok(Type::handler(effects, joined_row));
+        }
+
         let all_fun = applied.iter().all(|t| matches!(t, Type::Fun(_, _, _)));
         if !all_fun {
             // Pairwise unify against the first; the join semantics only

@@ -21,6 +21,8 @@ pub(crate) enum UnifyStep {
     RecordField(String),
     /// Into a type argument of an effect in a row (`Fail (..)`).
     EffectArg,
+    /// Into the `needs` row of a `Handler` type (its last argument).
+    HandlerNeeds,
 }
 
 /// How `check_signature_vars_abstract` describes a declaration in its
@@ -147,14 +149,19 @@ impl DirectShape {
 
     /// Does `path` lead to a position where subsumption is allowed? True when
     /// the path consists of return steps only (the row sits on the value's
-    /// own arrow), after walking through literal structure that mirrors
-    /// leading type steps.
+    /// own arrow), or is the `needs` of the value's own `Handler` type (a
+    /// handler that performs less than another can be used as that one: the
+    /// `with` installing it provides the larger row), after walking through
+    /// literal structure that mirrors leading type steps.
     fn is_direct(&self, path: &[UnifyStep]) -> bool {
         let Some(first) = path.first() else {
             return true;
         };
         if *first == UnifyStep::FunRet {
             return path.iter().all(|step| *step == UnifyStep::FunRet);
+        }
+        if *first == UnifyStep::HandlerNeeds {
+            return path.len() == 1;
         }
         match (self, first) {
             (DirectShape::Tuple(elements), UnifyStep::ConArg(i)) => elements
@@ -378,8 +385,16 @@ impl Checker {
             (Type::Con(n1, args1), Type::Con(n2, args2))
                 if n1 == n2 && args1.len() == args2.len() =>
             {
+                let needs_at = (super::is_handler_type_name(n1)
+                    && super::handler_needs_of(args1).is_some())
+                .then(|| args1.len() - 1);
                 for (i, (a, b)) in args1.iter().zip(args2.iter()).enumerate() {
-                    self.unify_step(UnifyStep::ConArg(i), a, b)?;
+                    let step = if Some(i) == needs_at {
+                        UnifyStep::HandlerNeeds
+                    } else {
+                        UnifyStep::ConArg(i)
+                    };
+                    self.unify_step(step, a, b)?;
                 }
                 Ok(())
             }
@@ -1914,6 +1929,17 @@ impl Checker {
             .path
             .iter()
             .all(|step| *step == UnifyStep::FunRet);
+        if subsumption.path.last() == Some(&UnifyStep::HandlerNeeds) {
+            return format!(
+                "{}handler types with different `needs` ({} and {}) cannot be used as the \
+                 same type. What a handler's arms perform is part of its type, and the `with` \
+                 that installs it provides it; make both handler types declare the same \
+                 `needs` row (`Handler E needs {{...}}`).",
+                ROW_RULE_MARKER,
+                self.describe_row(larger),
+                self.describe_row(smaller),
+            );
+        }
         if exact && returns_only {
             format!(
                 "{}function types with different effect rows ({} and {}) cannot be used as \
@@ -1961,6 +1987,26 @@ impl Checker {
             .cloned()
             .collect();
         let unexpected = self.describe_effects(&unexpected_entries);
+        if subsumption.path.last() == Some(&UnifyStep::HandlerNeeds) {
+            let expected = if expected.effects.is_empty() {
+                "a handler that needs nothing is expected".to_string()
+            } else {
+                format!(
+                    "a handler that only needs {} is expected",
+                    self.describe_effects(&expected.effects)
+                )
+            };
+            return Some(format!(
+                "{}a handler that needs {} is used where {}. The `with` that installs it \
+                 provides what its arms perform; add {} to the expected handler type's \
+                 `needs` (`Handler E needs {}`).",
+                ROW_RULE_MARKER,
+                self.describe_effects(&actual.effects),
+                expected,
+                unexpected,
+                unexpected,
+            ));
+        }
         let note = self
             .resume_note(actual, &unexpected_entries)
             .unwrap_or_default();
@@ -2375,6 +2421,11 @@ impl Checker {
                 if let Some(unfolded) = self.try_unfold_alias(&resolved, &[]) {
                     return unfolded;
                 }
+                // A `Handler` type needs nothing unless `needs` follows it
+                // (`TypeExpr::HandlerNeeds`); the row is its last argument.
+                if super::is_handler_type_name(&resolved) {
+                    return Type::handler(vec![], EffectRow::closed(vec![]));
+                }
                 Type::Con(resolved, vec![])
             }
             crate::ast::TypeExpr::Var { name, .. } => {
@@ -2404,6 +2455,15 @@ impl Checker {
                 let arg_ty = self.convert_type_expr_inner(arg, params);
                 // Type application: push arg into Con's args list
                 match func_ty {
+                    // The effects a handler type handles go before its row.
+                    Type::Con(name, mut args)
+                        if super::is_handler_type_name(&name)
+                            && super::handler_needs_of(&args).is_some() =>
+                    {
+                        let at = args.len() - 1;
+                        args.insert(at, arg_ty);
+                        Type::Con(name, args)
+                    }
                     Type::Con(name, mut args) => {
                         args.push(arg_ty);
                         if let Some(&expected) = self.type_arity.get(&name)
@@ -2444,60 +2504,11 @@ impl Checker {
             } => {
                 let a_ty = self.convert_type_expr_inner(from, params);
                 let b_ty = self.convert_type_expr_inner(to, params);
-                {
-                    let mut effect_refs: Vec<super::EffectEntry> = Vec::new();
-                    for e in effects {
-                        let entry = {
-                            // Record effect name reference
-                            let name_end = e.span.start + e.name.len();
-                            self.lsp.type_references.push((
-                                Span {
-                                    start: e.span.start,
-                                    end: name_end,
-                                },
-                                self.resolved_effect_name(e.id, &e.name),
-                            ));
-                            let args = self.convert_effect_ref_args(e, params);
-                            let name = self.resolved_effect_name(e.id, &e.name);
-                            if !self.effects.contains_key(&name) {
-                                self.collected_diagnostics.push(Diagnostic::error_at(
-                                    e.span,
-                                    format!("undefined effect: {}", e.name),
-                                ));
-                            }
-                            super::EffectEntry::unnamed(name, args)
-                        };
-                        if let Err(err) = self.push_declared_effect(&mut effect_refs, entry, e.span)
-                        {
-                            self.collected_diagnostics.push(err);
-                        }
-                    }
-                    let tails: Vec<Type> = effect_row_var
-                        .iter()
-                        .map(|(name, _)| {
-                            let id = if let Some((_, id)) = params.iter().find(|(n, _)| n == name) {
-                                *id
-                            } else {
-                                let id = self.next_var;
-                                self.next_var += 1;
-                                params.push((name.clone(), id));
-                                id
-                            };
-                            Type::Var(id)
-                        })
-                        .collect();
-                    if effect_refs.is_empty() && tails.is_empty() {
-                        Type::arrow(a_ty, b_ty)
-                    } else {
-                        Type::Fun(
-                            Box::new(a_ty),
-                            Box::new(b_ty),
-                            EffectRow {
-                                effects: effect_refs,
-                                tails,
-                            },
-                        )
-                    }
+                let row = self.convert_needs_row(effects, effect_row_var, params);
+                if row.effects.is_empty() && row.tails.is_empty() {
+                    Type::arrow(a_ty, b_ty)
+                } else {
+                    Type::Fun(Box::new(a_ty), Box::new(b_ty), row)
                 }
             }
             crate::ast::TypeExpr::Record { fields, .. } => {
@@ -2513,6 +2524,75 @@ impl Checker {
             crate::ast::TypeExpr::Labeled { inner, .. } => {
                 self.convert_type_expr_inner(inner, params)
             }
+            crate::ast::TypeExpr::HandlerNeeds {
+                handler,
+                effects,
+                effect_row_var,
+                ..
+            } => {
+                let handler_ty = self.convert_type_expr_inner(handler, params);
+                let row = self.convert_needs_row(effects, effect_row_var, params);
+                match handler_ty {
+                    Type::Con(name, args) if super::is_handler_type_name(&name) => {
+                        Type::handler(super::handler_effect_args(&args).to_vec(), row)
+                    }
+                    other => other,
+                }
+            }
+        }
+    }
+
+    /// The row of a `needs {...}` clause in a type: its effects, and its row
+    /// variables, which are the type's own named variables (`params`).
+    fn convert_needs_row(
+        &mut self,
+        effects: &[crate::ast::EffectRef],
+        effect_row_var: &[(String, crate::token::Span)],
+        params: &mut Vec<(String, u32)>,
+    ) -> EffectRow {
+        let mut effect_refs: Vec<super::EffectEntry> = Vec::new();
+        for e in effects {
+            let entry = {
+                // Record effect name reference
+                let name_end = e.span.start + e.name.len();
+                self.lsp.type_references.push((
+                    Span {
+                        start: e.span.start,
+                        end: name_end,
+                    },
+                    self.resolved_effect_name(e.id, &e.name),
+                ));
+                let args = self.convert_effect_ref_args(e, params);
+                let name = self.resolved_effect_name(e.id, &e.name);
+                if !self.effects.contains_key(&name) {
+                    self.collected_diagnostics.push(Diagnostic::error_at(
+                        e.span,
+                        format!("undefined effect: {}", e.name),
+                    ));
+                }
+                super::EffectEntry::unnamed(name, args)
+            };
+            if let Err(err) = self.push_declared_effect(&mut effect_refs, entry, e.span) {
+                self.collected_diagnostics.push(err);
+            }
+        }
+        let tails: Vec<Type> = effect_row_var
+            .iter()
+            .map(|(name, _)| {
+                let id = if let Some((_, id)) = params.iter().find(|(n, _)| n == name) {
+                    *id
+                } else {
+                    let id = self.next_var;
+                    self.next_var += 1;
+                    params.push((name.clone(), id));
+                    id
+                };
+                Type::Var(id)
+            })
+            .collect();
+        EffectRow {
+            effects: effect_refs,
+            tails,
         }
     }
 

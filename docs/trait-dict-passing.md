@@ -151,7 +151,7 @@ with per-method precision: a pure sibling of an effectful impl stays pure.
 
 **Generic dispatch (abstract self).** A closed-named row is part of the trait
 method's *type*, so its named effects already propagate through the normal
-`emit_saturated_call_effects` path — a generic over such a trait already
+`emit_applied_arrow_effects` path — a generic over such a trait already
 requires `needs {Config}`. An **open** row is the interesting case: the impl's
 concrete effects are *not* in the trait method's named row, so they would be
 silently dropped. Instead, when an open-row method is called on an abstract

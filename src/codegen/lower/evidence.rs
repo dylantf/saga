@@ -264,22 +264,44 @@ pub(super) fn lift_all_evidence(evidence: CExpr, abort_ref: CExpr) -> CExpr {
     )
 }
 
-/// The lifting for a `with` of a handler value, `installed` its tuple:
-/// `lift_all_evidence` when the value's arms resume in another frame (its
-/// tuple ends in `reroot`), otherwise `lift_evidence`.
-pub(super) fn lift_for(evidence: CExpr, abort_ref: CExpr, installed: CExpr) -> CExpr {
+/// The lifting for a `with` of the handler value `value`:
+/// `lift_all_evidence` when the value's arms resume in another frame (it is
+/// `{reroot, Fun}`), otherwise `lift_evidence`.
+pub(super) fn lift_for(evidence: CExpr, abort_ref: CExpr, value: CExpr) -> CExpr {
     cerl_call(
         EVIDENCE_BRIDGE_MODULE,
         "lift_for",
-        vec![evidence, abort_ref, installed],
+        vec![evidence, abort_ref, value],
+    )
+}
+
+/// The tuple of operations (and return clause) of the handler value
+/// `value`, installed by the `with` whose abort reference is `abort_ref` and
+/// whose lifted frame, which the arms perform in, is `frame`.
+pub(super) fn install_handler(value: CExpr, abort_ref: CExpr, frame: CExpr) -> CExpr {
+    cerl_call(
+        EVIDENCE_BRIDGE_MODULE,
+        "install_handler",
+        vec![value, abort_ref, frame],
     )
 }
 
 /// `let r = resume x; rest` where the frame at the `resume` is `frame`, not
-/// the one the arm's `with` lifted: the resumed computation is delimited
-/// again there, and what it performs outside its `with` goes to `frame`.
-pub(super) fn meta_reroot(resumed: CExpr, frame: CExpr, rest: CExpr) -> CExpr {
-    cerl_call(EVIDENCE_BRIDGE_MODULE, "reroot", vec![resumed, frame, rest])
+/// the one the arm's `with` (whose abort reference is `abort_ref`) lifted:
+/// the resumed computation is delimited again there, and what it performs
+/// outside its `with` goes to `frame`, also what it performs in place while
+/// `resumed` runs (it is run by the bridge, as a fun of no arguments).
+pub(super) fn meta_reroot(abort_ref: CExpr, frame: CExpr, resumed: CExpr, rest: CExpr) -> CExpr {
+    cerl_call(
+        EVIDENCE_BRIDGE_MODULE,
+        "reroot",
+        vec![
+            abort_ref,
+            frame,
+            CExpr::Fun(vec![], Box::new(resumed)),
+            rest,
+        ],
+    )
 }
 
 /// Give the result of a handled computation (a plain value or a suspension)
@@ -361,9 +383,26 @@ pub(super) fn fin_resume(abort_ref: CExpr, cleanup: CExpr, k: CExpr, value: CExp
     )
 }
 
-/// The computation of a spawned process, `thunk` a fun of no arguments.
-pub(super) fn run_process(thunk: CExpr) -> CExpr {
-    cerl_call(EVIDENCE_BRIDGE_MODULE, "run_process", vec![thunk])
+/// The fun of no arguments a spawned process runs, made in the spawning
+/// process from `thunk`, the computation (a fun of no arguments).
+pub(super) fn process_thunk(thunk: CExpr) -> CExpr {
+    cerl_call(EVIDENCE_BRIDGE_MODULE, "process_thunk", vec![thunk])
+}
+
+/// The most arguments, continuation included, an operation closure is called
+/// with directly. Past that, its lifted form is not a fun (the bridge's
+/// `lift_op/4`), and it is called through `apply_op`.
+pub(super) const MAX_DIRECT_OP_ARITY: usize = 8;
+
+/// Call the operation closure `op` with `args`, the continuation last.
+pub(super) fn apply_op(op: CExpr, args: Vec<CExpr>) -> CExpr {
+    if args.len() <= MAX_DIRECT_OP_ARITY {
+        return CExpr::Apply(Box::new(op), args);
+    }
+    let list = args.into_iter().rev().fold(CExpr::Nil, |tail, arg| {
+        CExpr::Cons(Box::new(arg), Box::new(tail))
+    });
+    cerl_call(EVIDENCE_BRIDGE_MODULE, "apply_op", vec![op, list])
 }
 
 /// `body` delimited by the `with` whose abort reference is the variable

@@ -17,5 +17,6 @@ pub(crate) fn type_expr_contains_var(te: &TypeExpr, name: &str) -> bool {
             fields.iter().any(|(_, t)| type_expr_contains_var(t, name))
         }
         TypeExpr::Labeled { inner, .. } => type_expr_contains_var(inner, name),
+        TypeExpr::HandlerNeeds { handler, .. } => type_expr_contains_var(handler, name),
     }
 }

@@ -1140,6 +1140,17 @@ pub enum TypeExpr {
         inner: Box<TypeExpr>,
         span: Span,
     },
+
+    /// A handler type with what its arms perform, which the `with`
+    /// installing it provides: `Handler Log needs {IO}`. `handler` is the
+    /// `Handler ...` application.
+    HandlerNeeds {
+        id: NodeId,
+        handler: Box<TypeExpr>,
+        effects: Vec<EffectRef>,
+        effect_row_var: Vec<(String, Span)>,
+        span: Span,
+    },
 }
 
 impl TypeExpr {
@@ -1150,7 +1161,8 @@ impl TypeExpr {
             | TypeExpr::App { span, .. }
             | TypeExpr::Arrow { span, .. }
             | TypeExpr::Record { span, .. }
-            | TypeExpr::Labeled { span, .. } => *span,
+            | TypeExpr::Labeled { span, .. }
+            | TypeExpr::HandlerNeeds { span, .. } => *span,
         }
     }
 
@@ -1161,7 +1173,8 @@ impl TypeExpr {
             | TypeExpr::App { id, .. }
             | TypeExpr::Arrow { id, .. }
             | TypeExpr::Record { id, .. }
-            | TypeExpr::Labeled { id, .. } => *id,
+            | TypeExpr::Labeled { id, .. }
+            | TypeExpr::HandlerNeeds { id, .. } => *id,
         }
     }
 
@@ -1244,9 +1257,29 @@ impl PartialEq for TypeExpr {
                     ..
                 },
             ) => l1 == l2 && i1 == i2,
+            (
+                TypeExpr::HandlerNeeds {
+                    handler: h1,
+                    effects: e1,
+                    effect_row_var: r1,
+                    ..
+                },
+                TypeExpr::HandlerNeeds {
+                    handler: h2,
+                    effects: e2,
+                    effect_row_var: r2,
+                    ..
+                },
+            ) => h1 == h2 && e1 == e2 && r1.iter().map(|(n, _)| n).eq(r2.iter().map(|(n, _)| n)),
             _ => false,
         }
     }
+}
+
+/// Whether `ty` is an application of `Handler` (or `Handler` itself), the
+/// type a `needs` row can follow directly.
+pub fn is_handler_type_expr(ty: &TypeExpr) -> bool {
+    matches!(ty.head_name(), Some(name) if name == "Handler" || name.ends_with(".Handler"))
 }
 
 // --- Supporting types ---

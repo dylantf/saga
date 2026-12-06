@@ -936,6 +936,93 @@ go () = (counter () with runner) 0
 /// A uniform handler (its answer type is the computation's) can be passed
 /// as a `Handler` value; one that needs effects only a naming `with`
 /// provides cannot; a non-uniform one can still be bound by a `let`.
+/// What a handler value's arms perform is in its type (`Handler E needs
+/// {X}`), and the `with` that installs it provides it, as for a declared
+/// handler; building one performs nothing.
+#[test]
+fn a_handler_values_needs_are_provided_where_it_is_installed() {
+    let mk = "fun mk : Unit -> Handler Ask needs {Stop}
+mk () = handler for Ask needs {Stop} {
+  ask () = resume (stop! 1)
+}
+";
+    // Building it needs nothing; installing it needs `Stop`.
+    accepted(&format!(
+        "{mk}
+fun build_pure : Unit -> Handler Ask needs {{Stop}}
+build_pure () = mk ()
+
+fun install : Unit -> Int needs {{Stop}}
+install () = {{
+  let h = build_pure ()
+  ask_only () with h
+}}
+"
+    ));
+    // Installed where nothing provides `Stop`: built under a handler of
+    // `Stop`, it used to take that one (the handler had returned by then).
+    rejected(
+        &format!(
+            "{mk}
+fun install_pure : Unit -> Int
+install_pure () = {{
+  let h = mk ()
+  ask_only () with h
+}}
+"
+        ),
+        &["Stop"],
+    );
+    rejected(
+        &format!(
+            "{mk}
+fun built_under : Unit -> Handler Ask
+built_under () = mk () with {{ stop i = resume (i + 100) }}
+"
+        ),
+        &["a handler that needs {Stop} is used where a handler that needs nothing"],
+    );
+    // Branches may need different things: the result needs all of them.
+    accepted(
+        "handler plain for Ask { ask () = resume 1 }
+
+fun logged : (String -> Unit needs {..e}) -> Handler Ask needs {..e}
+logged sink = handler for Ask {
+  ask () = {
+    sink \"asked\"
+    resume 2
+  }
+}
+
+fun pick : Bool -> (String -> Unit needs {..e}) -> Handler Ask needs {..e}
+pick quiet sink = if quiet then plain else logged sink
+",
+    );
+    // ... and a signature's row variable is not pinned by the join.
+    rejected(
+        "handler plain for Ask { ask () = resume 1 }
+
+fun logged : (String -> Unit needs {..e}) -> Handler Ask needs {..e}
+logged sink = handler for Ask {
+  ask () = {
+    sink \"asked\"
+    resume 2
+  }
+}
+
+fun pick : Bool -> (String -> Unit needs {..e}) -> Handler Ask needs {..e}
+pick quiet sink = if quiet then plain else logged sink
+
+fun take_plain : Handler Ask -> Int
+take_plain h = ask_only () with h
+
+fun leak : (String -> Unit needs {..e}) -> Int needs {..e}
+leak sink = take_plain (pick False sink)
+",
+        &["..e"],
+    );
+}
+
 #[test]
 fn handler_values_must_be_uniform() {
     let use_h = "fun use_h : Handler Ask -> Int needs {Stop}
@@ -966,10 +1053,24 @@ fun go : Unit -> Int needs {{Stop, Log}}
 go () = use_h noisy
 "
         ),
-        &[
-            "handler `noisy` cannot be used as a `Handler` value",
-            "{Log}",
-        ],
+        &["a handler that needs {Log} is used where a handler that needs nothing"],
+    );
+    // What a handler value's arms perform is in its type, and the `with`
+    // installing it provides it.
+    accepted(
+        "fun use_logged : Handler Ask needs {Log} -> Int needs {Stop, Log}
+use_logged h = ask_stop () with h
+
+handler noisy for Ask needs {Log} {
+  ask () = {
+    log! \"asked\"
+    resume 1
+  }
+}
+
+fun go : Unit -> Int needs {Stop, Log}
+go () = use_logged noisy
+",
     );
     rejected(
         &format!(

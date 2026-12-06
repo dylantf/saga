@@ -878,7 +878,7 @@ pub effect Transaction {
 
 pub record Db {
   postgres: Handler Postgres,
-  transactions: Handler Transaction,
+  transactions: Handler Transaction needs {Postgres},
 }
 
 pub fun run : Unit -> Unit needs {Postgres, Transaction}
@@ -912,7 +912,7 @@ main () = {
     run ()
     println "ok"
   }
-} with {pg, tx, console}
+} with {tx, pg, console}
 "#;
 
     with_temp_project_files(

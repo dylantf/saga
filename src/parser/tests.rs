@@ -2434,6 +2434,67 @@ fn fun_annotation_needs_and_where() {
     }
 }
 
+/// `needs` directly after a `Handler ...` type belongs to the handler; a
+/// function's own row follows a parenthesized handler type.
+#[test]
+fn needs_after_a_handler_type_is_the_handlers() {
+    let decls = parse(
+        "fun mk : Int -> Handler Log needs {IO}\n\
+         fun both : Unit -> (Handler Log needs {IO}) needs {Ref}\n\
+         fun takes : Handler Log needs {..e} -> Int needs {..e}",
+    );
+    let handler_effects = |ty: &TypeExpr| match ty {
+        TypeExpr::HandlerNeeds {
+            handler,
+            effects,
+            effect_row_var,
+            ..
+        } => {
+            assert_eq!(handler.head_name(), Some("Handler"));
+            let mut names: Vec<String> = effect_names(effects)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            names.extend(effect_row_var.iter().map(|(n, _)| format!("..{n}")));
+            names
+        }
+        other => panic!("expected a handler type with needs, got {other:?}"),
+    };
+    match &decls[0] {
+        Decl::FunSignature {
+            return_type,
+            effects,
+            ..
+        } => {
+            assert_eq!(handler_effects(return_type), vec!["IO"]);
+            assert!(effects.is_empty());
+        }
+        other => panic!("expected a signature, got {other:?}"),
+    }
+    match &decls[1] {
+        Decl::FunSignature {
+            return_type,
+            effects,
+            ..
+        } => {
+            assert_eq!(handler_effects(return_type), vec!["IO"]);
+            assert_eq!(effect_names(effects), vec!["Ref"]);
+        }
+        other => panic!("expected a signature, got {other:?}"),
+    }
+    match &decls[2] {
+        Decl::FunSignature {
+            params,
+            effect_row_var,
+            ..
+        } => {
+            assert_eq!(handler_effects(&params[0].1), vec!["..e"]);
+            assert_eq!(effect_row_var.len(), 1);
+        }
+        other => panic!("expected a signature, got {other:?}"),
+    }
+}
+
 // --- Trait definitions ---
 
 #[test]

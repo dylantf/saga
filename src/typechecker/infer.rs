@@ -229,7 +229,6 @@ impl Checker {
                             node_id,
                             info,
                             &format!("handler `{name}`"),
-                            true,
                             span,
                         )?;
                     }
@@ -472,30 +471,12 @@ impl Checker {
                         .insert(span, (*arm_span, arm_module.clone()));
                 }
 
-                // Build curried function type. If the op has its own `needs`,
-                // place them on the outermost arrow so that App's saturated-call
-                // emission will re-emit them after absorption.
-                let mut ty = op_sig.return_type.clone();
-                let needs_row = if op_sig.needs.is_empty() {
-                    EffectRow::empty()
-                } else {
-                    op_sig.needs.clone()
-                };
-                for (i, (_, param_ty)) in op_sig.params.iter().rev().enumerate() {
-                    let row = if i == op_sig.params.len() - 1 {
-                        // Outermost arrow carries the needs
-                        needs_row.clone()
-                    } else {
-                        EffectRow::empty()
-                    };
-                    ty = Type::Fun(Box::new(param_ty.clone()), Box::new(ty), row);
-                }
-                // Emit the effect onto the accumulator.
-                if let Some(effect_name) = resolved_effect_op
+                let effect_name = resolved_effect_op
                     .map(|resolved| resolved.effect)
-                    .or_else(|| self.effect_for_op(name, resolved_qualifier.as_deref()))
-                {
-                    let effect_args = self.current_effect_args(&effect_name);
+                    .or_else(|| self.effect_for_op(name, resolved_qualifier.as_deref()));
+                let mut performs = op_sig.needs.clone();
+                if let Some(effect_name) = &effect_name {
+                    let effect_args = self.current_effect_args(effect_name);
                     self.lsp.effect_at_node.insert(
                         node_id,
                         super::EffectEntry {
@@ -503,7 +484,29 @@ impl Checker {
                             args: effect_args.clone(),
                         },
                     );
-                    self.emit_effect(effect_name.clone(), effect_args, span)?;
+                    performs.effects.push(super::EffectEntry::unnamed(
+                        effect_name.clone(),
+                        effect_args,
+                    ));
+                }
+                // An operation is typed as a function that performs its effect
+                // and its own `needs`, both on the innermost arrow, as for a
+                // function signature: the application that saturates it is
+                // the one that performs them. So `op!` written as a value is
+                // typed like `fun x -> op! x`, and a partial application like
+                // the rest of its arrows. An operation without parameters is
+                // performed where it is written.
+                let mut ty = op_sig.return_type.clone();
+                if op_sig.params.is_empty() {
+                    self.emit_effects(&performs, span)?;
+                }
+                for (i, (_, param_ty)) in op_sig.params.iter().rev().enumerate() {
+                    let row = if i == 0 {
+                        performs.clone()
+                    } else {
+                        EffectRow::empty()
+                    };
+                    ty = Type::Fun(Box::new(param_ty.clone()), Box::new(ty), row);
                 }
                 Ok(ty)
             }
@@ -683,25 +686,12 @@ impl Checker {
                         info.built = true;
                     }
                 }
-                // The handler's `needs {X}` declares effects its arm bodies
-                // perform at runtime. Those handlers must be captured at the
-                // construction site; i.e. the surrounding scope must have
-                // them in scope so its evidence carries them. Emit them to
-                // the current effect row so the enclosing function declares
-                // (or handles) them. Without this, a handler factory like
-                // `make_inner () = handler for Inner needs {Outer} { ... }`
-                // would typecheck silently and the lowerer would later ICE
-                // because Outer isn't in the construction site's evidence.
-                let needs = self
-                    .handlers
-                    .get(&synthetic_name)
-                    .map(|info| info.needs_effects.clone())
-                    .unwrap_or_else(super::EffectRow::empty);
-                if !needs.effects.is_empty() {
-                    self.emit_effects(&needs, span)?;
-                }
+                // What the arms perform (the `needs {X}` they declare, and
+                // what their bodies perform) is in the value's type
+                // (`Handler E needs {X}`), and is provided by the `with` that
+                // installs it, not here.
                 if let Some(info) = self.handlers.get(&synthetic_name) {
-                    self.check_handler_value(node_id, info, "this handler", false, span)?;
+                    self.check_handler_value(node_id, info, "this handler", span)?;
                 }
                 let scheme = self.env.get(&synthetic_name).unwrap();
                 let ty = scheme.ty.clone();
@@ -918,7 +908,7 @@ impl Checker {
         let mut apps = Vec::new();
         let head = collect_app_spine(expr, &mut args, &mut apps);
         // Variables allocated while inferring the head are the ones its
-        // scheme was instantiated with (see `emit_saturated_call_effects`).
+        // scheme was instantiated with (see `emit_applied_arrow_effects`).
         let head_vars_start = self.next_var;
         self.call_head = Some((head.id, args.len()));
         let head_result = self.infer_expr(head);
@@ -934,9 +924,16 @@ impl Checker {
         // body is checked below. Emitting at the saturating arg inside this loop
         // would read an unbound row and silently drop the callback's effects
         // (e.g. `flat_map (fun x -> risky x) xs` where the list is the saturating
-        // arg). So we record the callee type at the saturation point, validate
-        // every callback argument, then emit once at the end.
-        let mut saturation_callee: Option<Type> = None;
+        // arg). So we record the arrows the spine applies, validate every
+        // callback argument, then emit once at the end.
+        //
+        // Every applied arrow performs its own row, not only the last one: a
+        // function may return a function (`Unit -> (Int -> Int) needs {E}`
+        // performs E when applied to `()`, though the result is a function).
+        // Curried signatures put their `needs` on the innermost arrow, so
+        // the other arrows of an ordinary call have empty rows.
+        let mut applied_arrows: Vec<Type> = Vec::new();
+        let mut saturated = false;
 
         for (idx, (arg, app_expr)) in args.iter().zip(apps.iter()).enumerate() {
             let callee_ty = current_ty.clone();
@@ -958,9 +955,8 @@ impl Checker {
                 self.record_type(app_expr.id, &ret_ty);
                 self.record_expr_type(app_expr.id, &ret_ty);
                 current_ty = ret_ty;
-                if saturates {
-                    saturation_callee = Some(callee_ty);
-                }
+                applied_arrows.push(callee_ty);
+                saturated |= saturates;
                 continue;
             }
 
@@ -970,10 +966,8 @@ impl Checker {
             self.record_type(app_expr.id, &ret_ty);
             self.record_expr_type(app_expr.id, &ret_ty);
             current_ty = ret_ty.clone();
-
-            if saturates {
-                saturation_callee = Some(callee_ty);
-            }
+            applied_arrows.push(callee_ty);
+            saturated |= saturates;
         }
 
         if let Some(expected_result) = expected_result {
@@ -1016,10 +1010,12 @@ impl Checker {
         // before this call's row is read.
         self.resolve_open_row_refs(super::open_row_refs::OpenRowFinish::Keep);
 
-        // Now that deferred lambdas have bound any open effect rows, emit the
-        // saturated call's effects.
-        if let Some(callee_ty) = saturation_callee {
-            self.emit_saturated_call_effects(&callee_ty, &head_ty, head_vars, expr.span)?;
+        // Now that deferred lambdas have bound any open effect rows, emit
+        // what the applied arrows perform.
+        for callee_ty in &applied_arrows {
+            self.emit_applied_arrow_effects(callee_ty, &head_ty, head_vars.clone(), expr.span)?;
+        }
+        if saturated {
             self.emit_concrete_trait_impl_effects(head)?;
         }
 
@@ -1030,7 +1026,6 @@ impl Checker {
                 expr.id,
                 info,
                 &format!("the handler `{name}` returns"),
-                false,
                 expr.span,
             )?;
         }
@@ -1374,8 +1369,8 @@ impl Checker {
         Ok(())
     }
 
-    /// A saturated call performs the callee's row: its named effects and
-    /// whatever its still-open tails stand for.
+    /// Applying an arrow performs its row: its named effects and whatever
+    /// its still-open tails stand for.
     ///
     /// One kind of tail stands for nothing. A signature may be open without
     /// tying its row variable to any argument
@@ -1385,7 +1380,7 @@ impl Checker {
     /// was instantiated, `head_vars`, and absent from every parameter type
     /// of `head_ty`) is not emitted; emitting it would leave the enclosing
     /// function with an open row of its own.
-    fn emit_saturated_call_effects(
+    fn emit_applied_arrow_effects(
         &mut self,
         callee_ty: &Type,
         head_ty: &Type,
@@ -1716,10 +1711,9 @@ impl Checker {
                     })
                     .collect(),
                 return_type: None,
-                needs_effects: super::EffectRow {
-                    effects: vec![],
-                    tails: vec![],
-                },
+                needs_effects: super::handler_needs_of(args)
+                    .map(|row| self.sub.apply_effect_row(row))
+                    .unwrap_or_else(super::EffectRow::empty),
                 forall: vec![],
                 arm_spans: std::collections::HashMap::new(),
                 where_constraints: std::collections::HashMap::new(),

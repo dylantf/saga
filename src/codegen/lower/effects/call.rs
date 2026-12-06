@@ -276,7 +276,7 @@ impl<'a> Lowerer<'a> {
                 };
                 call_args.push(k);
 
-                let apply = CExpr::Apply(Box::new(handler_expr), call_args);
+                let apply = crate::codegen::lower::evidence::apply_op(handler_expr, call_args);
 
                 // Wrap with let-bindings for args
                 bindings.into_iter().rev().fold(apply, |body, (var, val)| {

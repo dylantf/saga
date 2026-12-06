@@ -490,9 +490,9 @@ pick b = {
     assert_eq!(ty("Case", "case pair { (k, _) -> k }"), "Int");
     assert_eq!(ty("Tuple", "(1, \"one\")"), "(Int, String)");
     assert_eq!(ty("Lit", "\"one\""), "String");
-    // An effect call node carries the operation's signature; the effect it
-    // performs goes to the enclosing row, not onto this arrow.
-    assert_eq!(ty("EffectCall", "skip!"), "Unit -> Int");
+    // An effect call node carries the operation's signature, with the
+    // effect it performs on the arrow that performs it.
+    assert_eq!(ty("EffectCall", "skip!"), "Unit -> Int needs {Skip}");
     // The deferred lambda is recorded with its own (effectful) type, and the
     // table is zonked: the callee's row variable is resolved.
     assert_eq!(

@@ -2,8 +2,8 @@
 -export([find_evidence/2, insert_canonical/2, insert_static/3,
          select_evidence/2, reframe_evidence/3,
          append_tail/3,
-         lift_evidence/2, lift_all_evidence/2, lift_for/3, bind/2, mbind/3, reroot/3, run/1,
-         abort/3, resume_into/4, fin_resume/4, run_process/1, entry/3]).
+         lift_evidence/2, lift_all_evidence/2, lift_for/3, install_handler/3, bind/2, mbind/3, reroot/4, run/1,
+         abort/3, resume_into/4, fin_resume/4, process_thunk/1, apply_op/2, entry/3]).
 
 %% Evidence vector layout: a tuple of {EffectTag, OpTuple} entries sorted
 %% canonically (alphabetically) by EffectTag. Within each OpTuple, op
@@ -130,16 +130,21 @@ entry_position(Evidence, Tag, I, N) ->
 %% Inside a `with`, CPS code returns a plain value or a suspension
 %% {'$saga_meta', M}: an operation handled further out was performed, and M
 %% takes the meta continuation Mk, everything that happens once the handled
-%% computation has a value. Mk is the continuation of the `with` (a fun), or a
-%% list of frames ending in one:
+%% computation has a value. Mk is the continuation of the `with` (a fun), or
+%% {mk, Frames, Last, Keys}: the frames to run in order, then Last.
 %%
 %%   {k, Ref, F}   the code after a `resume' in an arm of the `with' Ref
 %%   {fin, Key}    the end of a `finally' region (its cleanup is stored under
 %%                 Key in the process dictionary until it has run)
 %%   {held, Keys}  regions that a suspension carried out of themselves
-%%   run           in place of the continuation, at a `run' site
-%%   {reroot, Frame, F}  in place of the continuation, at a `resume' that
-%%                 delimits the computation again in the frame Frame
+%%
+%% Last is the continuation of the `with' (a fun), `run' at a `run' site, or
+%% {reroot, Ref, Frame, F} at a `resume' that delimits the computation of the
+%% `with' Ref again in the frame Frame. Keys are the keys of the regions in
+%% Frames, innermost first. Frames are only ever added at the front, so Last
+%% and Keys are kept up to date as they are (`push/2') and never computed
+%% by walking the frames: a loop that adds a frame at every step stays
+%% linear.
 %%
 %% An arm that does not resume aborts: it throws {'$saga_abort', Ref, Tag, V},
 %% caught where the `with' Ref delimits the computation: at its entry, at
@@ -166,18 +171,20 @@ lift_evidence(Evidence, Ref) ->
 %% The frame of a `with' whose arms may resume in another frame (a `resume'
 %% in a function inside an arm, or under a `with' inside it): every entry is
 %% lifted, direct ones too. The resumed computation must reach the handlers
-%% around its `resume' (`reroot/3'); a direct entry would instead be called
+%% around its `resume' (`reroot/4'); a direct entry would instead be called
 %% where the operation is performed, from the frame it was captured with.
 lift_all_evidence(Evidence, Ref) ->
     list_to_tuple([lift_entry(Entry, Ref, all) || Entry <- tuple_to_list(Evidence)]).
 
-%% The lifting for a `with' of a handler value, Installed its tuple of
-%% operations (and return clause): it ends in `reroot' when an arm resumes in
-%% another frame.
-lift_for(Evidence, Ref, Installed) when tuple_size(Installed) > 0,
-                                        element(tuple_size(Installed), Installed) =:= reroot ->
-    lift_all_evidence(Evidence, Ref);
-lift_for(Evidence, Ref, _Installed) -> lift_evidence(Evidence, Ref).
+%% The lifting for a `with' of a handler value: one whose arms resume in
+%% another frame is {reroot, Fun}.
+lift_for(Evidence, Ref, {reroot, _}) -> lift_all_evidence(Evidence, Ref);
+lift_for(Evidence, Ref, _Value) -> lift_evidence(Evidence, Ref).
+
+%% The tuple of operations (and return clause) of a handler value installed
+%% by the `with' Ref, whose lifted frame, Frame, its arms perform in.
+install_handler({reroot, Fun}, Ref, Frame) -> Fun(Ref, Frame);
+install_handler(Fun, Ref, Frame) -> Fun(Ref, Frame).
 
 %% Whether every entry of a frame is direct. Frames are small; the common
 %% sizes are checked in one clause.
@@ -214,7 +221,9 @@ lift_entry({Tag, Ops, lift}, Ref, all) ->
 %% the meta continuation is known, the handler gets a continuation that runs
 %% the rest of the handled computation, delimited again by the `with', and
 %% then the meta continuation. Tag and I name the operation, for a meta
-%% continuation that sends it to another frame (`reroot/3').
+%% continuation that sends it to another frame (`reroot/4'). An operation of
+%% more arguments than the clauses below cover is lifted into a tuple, which
+%% the code performing it calls through `apply_op/2'.
 lift_op(Op, Ref, T, I) when is_function(Op, 1) -> fun(K) -> lifted(Op, [], K, Ref, T, I) end;
 lift_op(Op, Ref, T, I) when is_function(Op, 2) ->
     fun(A, K) -> lifted(Op, [A], K, Ref, T, I) end;
@@ -230,45 +239,97 @@ lift_op(Op, Ref, T, I) when is_function(Op, 7) ->
     fun(A, B, C, D, E, F, K) -> lifted(Op, [A, B, C, D, E, F], K, Ref, T, I) end;
 lift_op(Op, Ref, T, I) when is_function(Op, 8) ->
     fun(A, B, C, D, E, F, G, K) -> lifted(Op, [A, B, C, D, E, F, G], K, Ref, T, I) end;
-lift_op(Op, _Ref, _T, _I) -> Op.
+lift_op(Op, Ref, T, I) -> {'$saga_lifted', Op, Ref, T, I}.
+
+%% Call an operation closure with its arguments, the continuation last. The
+%% code performing an operation of more than seven arguments calls it here,
+%% since its lifted form is a tuple (`lift_op/4').
+apply_op({'$saga_lifted', Op, Ref, T, I}, ArgsAndK) ->
+    {Args, [K]} = lists:split(length(ArgsAndK) - 1, ArgsAndK),
+    lifted(Op, Args, K, Ref, T, I);
+apply_op(Op, ArgsAndK) -> erlang:apply(Op, ArgsAndK).
 
 %% An operation given a callback (a tagged closure) is not suspended: its
 %% handler's arm runs the callback and then resumes, and the meta continuation
 %% current at that resume cannot be passed through the arm's code. It is
-%% performed where it stands.
+%% performed where it stands, by the handler the computation of the `with'
+%% Ref currently runs under (`current_handler/4').
 lifted(Op, Args, K, Ref, Tag, I) ->
     case lists:any(fun({'$saga_cps', _}) -> true; (_) -> false end, Args) of
-        true -> erlang:apply(Op, Args ++ [K]);
+        true -> apply_op(current_handler(Op, Ref, Tag, I), Args ++ [K]);
         false ->
             {'$saga_meta',
              fun(Mk) ->
-                     erlang:apply(handler_for(Op, Tag, I, Mk),
-                                  Args ++ [fun(V) -> resume_into(Ref, K, V, Mk) end])
+                     apply_op(handler_for(Op, Ref, Tag, I, Mk),
+                              Args ++ [fun(V) -> resume_into(Ref, K, V, Mk) end])
              end}
     end.
 
 %% The handler a suspension goes to: the one in the frame the `with' lifted,
 %% unless its meta continuation ends at a `resume' that delimits the
-%% computation again in another frame (`reroot/3'): then the one in that
-%% frame.
-handler_for(Op, _Tag, _I, Mk) when is_function(Mk) -> Op;
-handler_for(Op, Tag, I, Mk) ->
-    case lists:last(Mk) of
-        {reroot, Frame, _} -> element(I, find_evidence(Frame, Tag));
+%% computation again in another frame (`reroot/4'): then the one in that
+%% frame. At a `run' site, the handler the computation currently runs under.
+handler_for(Op, _Ref, _Tag, _I, Mk) when is_function(Mk) -> Op;
+handler_for(_Op, _Ref, Tag, I, {mk, _, {reroot, _, Frame, _}, _}) ->
+    element(I, find_evidence(Frame, Tag));
+handler_for(Op, Ref, Tag, I, {mk, _, run, _}) -> current_handler(Op, Ref, Tag, I);
+handler_for(Op, _Ref, _Tag, _I, _Mk) -> Op.
+
+%% While a computation of the `with' Ref that was resumed in another frame
+%% runs (`rerooted/3'), an operation it performs in place, or at a `run'
+%% site, goes to the handler in that frame.
+current_handler(Op, Ref, Tag, I) ->
+    case get('$saga_reroots') of
+        #{Ref := Frame} -> element(I, find_evidence(Frame, Tag));
         _ -> Op
     end.
 
-%% The abort of an arm of the `with' Ref, from effect Tag.
-abort(Ref, Tag, Value) -> throw({'$saga_abort', Ref, Tag, Value}).
+%% Run Fun as part of the computation of the `with' Ref, resumed in the frame
+%% Frame. The binding is kept in the process dictionary, as a map from the
+%% `with' to its frame, for the extent of Fun only: what Fun leaves
+%% suspended is resumed later through `resume_into/4', which runs it again.
+rerooted(Ref, Frame, Fun) ->
+    Old = get('$saga_reroots'),
+    Map = case Old of
+              undefined -> #{};
+              _ -> Old
+          end,
+    put('$saga_reroots', Map#{Ref => Frame}),
+    try Fun()
+    after
+        case Old of
+            undefined -> erase('$saga_reroots');
+            _ -> put('$saga_reroots', Old)
+        end
+    end.
+
+%% Fun as part of the computation of the `with' whose meta continuation ends
+%% in Last.
+in_extent({reroot, Ref, Frame, _}, Fun) -> rerooted(Ref, Frame, Fun);
+in_extent(_Last, Fun) -> Fun().
+
+%% The abort of an arm of the `with' Ref, from effect Tag. It is control
+%% flow, not an error, and is raised without a stack trace: taking one costs
+%% time in proportion to the depth of the stack, which grows with every
+%% `resume' whose value is used, so a loop of such resumes whose arms then
+%% abort was quadratic.
+abort(Ref, Tag, Value) -> erlang:raise(throw, {'$saga_abort', Ref, Tag, Value}, []).
 
 %% Resume a computation suspended inside the `with' Ref: its aborts are
 %% caught here again, and an exception leaving it runs the cleanups of the
-%% `finally' regions it is inside of.
-resume_into(Ref, K, V, Mk) ->
-    R = case {owns_aborts(Mk), pending(Mk)} of
-            {false, []} -> K(V);
-            {Owns, Keys} ->
-                try K(V)
+%% `finally' regions it is inside of. A computation inside regions can only
+%% be resumed by the process that entered them (`check_owner/1').
+resume_into(Ref, K, V, Mk) when is_function(Mk) ->
+    R = try K(V)
+        catch throw:{'$saga_abort', Ref, _, A} -> A
+        end,
+    bind(R, Mk);
+resume_into(Ref, K, V, {mk, _, Last, Keys} = Mk) ->
+    check_owner(Keys),
+    R = case {Last =/= run, Keys} of
+            {false, []} -> in_extent(Last, fun() -> K(V) end);
+            {Owns, _} ->
+                try in_extent(Last, fun() -> K(V) end)
                 catch
                     throw:{'$saga_abort', Ref, _, A} when Owns ->
                         cleanup(held(Mk)),
@@ -284,48 +345,65 @@ resume_into(Ref, K, V, Mk) ->
 %% A suspension passing out of `finally' regions takes them along: they are
 %% held by whatever handles it, and cleaned up if that handler aborts.
 bind({'$saga_meta', M}, Mk) when is_function(Mk) -> M(Mk);
-bind({'$saga_meta', M}, Mk) -> guard(pending(Mk), fun() -> M(Mk) end);
+bind({'$saga_meta', M}, {mk, _, _, Keys} = Mk) -> guard(Keys, fun() -> M(Mk) end);
 bind(Value, Mk) when is_function(Mk) -> Mk(Value);
-bind(Value, [Mk]) when is_function(Mk) -> Mk(Value);
-bind(Value, [run]) -> Value;
-bind(Value, [{reroot, _, F}]) -> F(Value);
-bind(Value, [{k, Ref, F} | Rest]) ->
-    R = case {Ref =/= none andalso owns_aborts(Rest), pending(Rest)} of
-            {false, []} -> F(Value);
-            {Owns, Keys} ->
-                try F(Value)
+bind(Value, {mk, [], Last, _}) -> finish(Value, Last);
+bind(Value, {mk, [{k, Ref, F} | Rest], Last, Keys}) ->
+    R = case {Ref =/= none andalso Last =/= run, Keys} of
+            {false, []} -> in_extent(Last, fun() -> F(Value) end);
+            {Owns, _} ->
+                try in_extent(Last, fun() -> F(Value) end)
                 catch
                     throw:{'$saga_abort', Ref, _, A} when Owns -> A;
                     C:E:S -> cleanup(Keys), erlang:raise(C, E, S)
                 end
         end,
-    bind(R, Rest);
-bind(Value, [{fin, Key} | Rest]) -> fin_exit(Key), bind(Value, Rest);
-bind(Value, [{held, _} | Rest]) -> bind(Value, Rest).
+    bind(R, {mk, Rest, Last, Keys});
+bind(Value, {mk, [{fin, Key} | Rest], Last, [Key | Keys]}) ->
+    in_extent(Last, fun() -> fin_exit(Key) end),
+    bind(Value, {mk, Rest, Last, Keys});
+bind(Value, {mk, [{held, Held} | Rest], Last, Keys}) ->
+    bind(Value, {mk, Rest, Last, lists:nthtail(length(Held), Keys)}).
+
+finish(Value, run) -> Value;
+finish(Value, {reroot, _, _, F}) -> F(Value);
+finish(Value, K) -> K(Value).
+
+%% Mk with Frame in front.
+push(Frame, Mk) when is_function(Mk) -> push(Frame, {mk, [], Mk, []});
+push({fin, Key} = Frame, {mk, Frames, Last, Keys}) -> {mk, [Frame | Frames], Last, [Key | Keys]};
+push({held, Held} = Frame, {mk, Frames, Last, Keys}) ->
+    {mk, [Frame | Frames], Last, Held ++ Keys};
+push(Frame, {mk, Frames, Last, Keys}) -> {mk, [Frame | Frames], Last, Keys}.
 
 %% `let r = resume x; F(r)' in an arm of the `with' Ref: F runs on the value
 %% of the handled computation, before the continuation of the `with'.
 mbind({'$saga_meta', M}, F, Ref) ->
-    {'$saga_meta', fun(Mk) -> M([{k, Ref, F} | frames(Mk)]) end};
+    {'$saga_meta', fun(Mk) -> M(push({k, Ref, F}, Mk)) end};
 mbind(Value, F, _Ref) -> F(Value).
 
 %% `let r = resume x; F(r)' where the frame at the `resume' is not the one
-%% the arm's `with' lifted: in a function inside the arm (which may be called
-%% anywhere, also after the `with' has returned) or under a `with' inside the
-%% arm. R is what resuming gave (its own aborts already caught). The resumed
+%% the arm's `with' Ref lifted: in a function inside the arm (which may be
+%% called anywhere, also after the `with' has returned) or under a `with'
+%% inside the arm. Resume runs the computation (its own aborts caught). The
 %% computation is delimited here again, as if its `with' were installed at
 %% the `resume': an operation it performs that the `with' does not handle
 %% goes to the handler for it in Frame, with F, and then whatever that
 %% handler captures, as its continuation.
-reroot({'$saga_meta', _} = S, Frame, F) -> bind(S, [{reroot, Frame, F}]);
-reroot(Value, _Frame, F) -> F(Value).
+reroot(Ref, Frame, Resume, F) ->
+    case rerooted(Ref, Frame, Resume) of
+        {'$saga_meta', _} = S -> bind(S, {mk, [], {reroot, Ref, Frame, F}, []});
+        Value -> F(Value)
+    end.
 
 %% `resume' in an arm with a `finally' block, Cleanup: the resumed
 %% computation is a region. Cleanup runs once, when the region ends: with a
 %% value, with an exception (a panic, or the abort of a `with' further out),
-%% or when the handler holding it after a suspension aborts.
+%% or when the handler holding it after a suspension aborts. The key records
+%% the process that entered the region, which is the only one that can end it
+%% (`check_owner/1').
 fin_resume(Ref, Cleanup, K, V) ->
-    Key = make_ref(),
+    Key = {self(), make_ref()},
     put(Key, Cleanup),
     R = try K(V)
         catch
@@ -334,7 +412,7 @@ fin_resume(Ref, Cleanup, K, V) ->
         end,
     case R of
         {'$saga_meta', M} ->
-            {'$saga_meta', fun(Mk) -> guard([Key], fun() -> M([{fin, Key} | frames(Mk)]) end) end};
+            {'$saga_meta', fun(Mk) -> guard([Key], fun() -> M(push({fin, Key}, Mk)) end) end};
         _ -> fin_exit(Key), R
     end.
 
@@ -348,7 +426,7 @@ guard(Keys, Thunk) ->
         end,
     case R of
         {'$saga_meta', M} ->
-            {'$saga_meta', fun(Mk) -> guard(Keys, fun() -> M([{held, Keys} | frames(Mk)]) end) end};
+            {'$saga_meta', fun(Mk) -> guard(Keys, fun() -> M(push({held, Keys}, Mk)) end) end};
         _ -> R
     end.
 
@@ -360,30 +438,43 @@ fin_exit(Key) ->
 
 cleanup(Keys) -> lists:foreach(fun fin_exit/1, Keys).
 
-frames(Mk) when is_function(Mk) -> [Mk];
-frames(Mk) -> Mk.
+%% A computation inside `finally' regions resumed by another process than the
+%% one that entered them: their cleanups are in that process's dictionary,
+%% and it alone can run them, so the computation cannot go on here. All the
+%% regions of one meta continuation were entered by one process (a
+%% computation that moved with a region open never got further), so the
+%% innermost one decides.
+check_owner([{Owner, _} | _]) when Owner =/= self() ->
+    erlang:error({saga_error, panic,
+                  <<"a computation inside a `finally` block was resumed in another process: "
+                    "the block can only be cleaned up by the process that entered it">>,
+                  <<>>, <<>>, <<>>, 0});
+check_owner(_Keys) -> ok.
 
-%% The regions a meta continuation is inside of, innermost first.
-pending(Mk) when is_function(Mk) -> [];
-pending(Mk) -> pending(Mk, []).
-pending([{fin, Key} | Rest], Acc) -> pending(Rest, [Key | Acc]);
-pending([{held, Keys} | Rest], Acc) -> pending(Rest, lists:reverse(Keys, Acc));
-pending([_ | Rest], Acc) -> pending(Rest, Acc);
-pending([], Acc) -> lists:reverse(Acc).
+%% The regions held by suspensions, in the frames of Mk. Only read when a
+%% `with' catches its own abort in a resumption.
+held({mk, Frames, _, _}) -> lists:append([Keys || {held, Keys} <- Frames]).
 
-held(Mk) -> lists:append([Keys || {held, Keys} <- frames(Mk)]).
-
-%% A `run' site does not delimit any `with': an abort passes through it to the
-%% `with' it belongs to.
-owns_aborts(Mk) when is_function(Mk) -> true;
-owns_aborts(Mk) -> lists:last(Mk) =/= run.
-
-%% `bind' where the caller is not CPS code and needs a plain value.
-run({'$saga_meta', M}) -> run(M([run]));
+%% `bind' where the caller is not CPS code and needs a plain value. A `run'
+%% site does not delimit any `with': an abort passes through it to the `with'
+%% it belongs to.
+run({'$saga_meta', M}) -> run(M({mk, [], run, []}));
 run(Value) -> Value.
 
-%% The computation of a spawned process. An abort of a `with' in the process
-%% that spawned it cannot be delivered here.
+%% The computation of a spawned process, made in the spawning process: it
+%% runs under the handlers the spawning process's computations run under
+%% (`rerooted/3'). An abort of a `with' in the process that spawned it cannot
+%% be delivered there.
+process_thunk(Thunk) ->
+    Reroots = get('$saga_reroots'),
+    fun() ->
+            case Reroots of
+                undefined -> ok;
+                _ -> put('$saga_reroots', Reroots)
+            end,
+            run_process(Thunk)
+    end.
+
 run_process(Thunk) ->
     try run(Thunk())
     catch

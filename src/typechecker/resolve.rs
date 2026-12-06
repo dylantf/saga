@@ -593,6 +593,14 @@ impl<'a> Resolver<'a> {
                 }
             }
             TypeExpr::Labeled { inner, .. } => self.resolve_type_expr(inner),
+            TypeExpr::HandlerNeeds {
+                handler, effects, ..
+            } => {
+                self.resolve_type_expr(handler);
+                for effect_ref in effects {
+                    self.record_effect_ref(effect_ref);
+                }
+            }
         }
     }
 

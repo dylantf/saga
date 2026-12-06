@@ -337,12 +337,20 @@ impl Checker {
         // The tails a function forwards to its caller: those of its declared
         // row, and, for a function that returns a function, those on the
         // returned function's arrows (`fun wrap : (A needs {..e}) -> (B needs
-        // {..e})`), which the caller performs by calling what it got back.
+        // {..e})`), which the caller performs by calling what it got back,
+        // and those of a returned handler's `needs` (`-> Handler E needs
+        // {..e}`), which the caller performs by installing it.
         let mut forwarding_tails: Vec<Type> = declared_row.tails.clone();
         let mut current = self.sub.apply(&result_ty);
         while let Type::Fun(_, ret, row) = current {
             forwarding_tails.extend(self.sub.apply_effect_row(&row).tails);
             current = *ret;
+        }
+        if let Type::Con(name, args) = &current
+            && crate::typechecker::is_handler_type_name(name)
+            && let Some(needs) = crate::typechecker::handler_needs_of(args)
+        {
+            forwarding_tails.extend(self.sub.apply_effect_row(needs).tails);
         }
 
         // A callback parameter with an open effect row (..e) represents
