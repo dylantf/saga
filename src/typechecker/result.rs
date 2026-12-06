@@ -694,7 +694,7 @@ impl Checker {
             env: self.env.clone(),
             sub: self.sub.clone(),
             constructors: self.constructors.clone(),
-            evidence: self.evidence.clone(),
+            evidence: self.evidence_in_call_order(),
             where_bound_var_names: {
                 // The map is keyed by ORIGINAL (pre-substitution) var IDs.
                 // Unification may have chained those vars to other IDs, and

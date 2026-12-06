@@ -1419,6 +1419,23 @@ pub fn op_dict_param_names(where_clause: &[TraitBound]) -> Vec<String> {
     names
 }
 
+/// The name of a trait-dictionary parameter the elaborator adds to a
+/// constrained local function (`let f x = ...`): `__dict_<Trait>_<var>`.
+pub fn dict_param_name(trait_name: &str, type_var: &str) -> String {
+    let bare = trait_name.rsplit('.').next().unwrap_or(trait_name);
+    format!("__dict_{}_{}", bare, type_var)
+}
+
+/// How many of a local function's parameters are dictionary parameters the
+/// elaborator added (they come first). Its type does not show them, so the
+/// codegen adds them to the arity the type gives.
+pub fn leading_dict_params(params: &[Pat]) -> usize {
+    params
+        .iter()
+        .take_while(|p| matches!(p, Pat::Var { name, .. } if name.starts_with("__dict_")))
+        .count()
+}
+
 /// Bare trait-application constraint: `ConvertTo a b` in a `where` clause.
 /// Unlike `TraitBound`, the self/first parameter is just `type_args[0]`, so
 /// any position may hold a concrete type or a fresh existential type variable

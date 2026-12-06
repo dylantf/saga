@@ -1,0 +1,93 @@
+import Std.IO (console, println)
+
+# Local functions (let f x = ...) are generalized like top-level ones:
+# usable at several types, with trait constraints passed as dictionaries,
+# recursive, with several clauses and guards, and effect-polymorphic.
+
+effect Skip { fun skip : Unit -> Int }
+
+effect Log { fun log : String -> Unit }
+
+fun eff : Unit -> Int needs {Skip}
+eff () = skip! ()
+
+fun use_pure : ((Unit -> Int) -> Int) -> Int
+use_pure h = h (fun () -> 4)
+
+fun use_eff : ((Unit -> Int needs {Skip}) -> Int needs {Skip}) -> Int needs {Skip}
+use_eff h = h eff
+
+type Box a = Box a deriving (Show)
+
+# A local function that uses the enclosing function's constrained variable.
+fun outer : a -> String where {a: Show}
+outer x = {
+  let both y = show x <> "&" <> show y
+  both 1 <> " " <> both "s"
+}
+
+# A constrained local function that performs an effect.
+fun shout_twice : Unit -> Unit needs {Log}
+shout_twice () = {
+  let shout x = log! ("! " <> show x)
+  shout 1
+  shout True
+}
+
+# Same name as a local below, with a different number of dictionaries.
+fun fmt : a -> b -> String where {a: Show, b: Show}
+fmt a b = show a <> show b
+
+fun effects : Unit -> Int
+effects () = {
+  let run g = g ()
+  let a = run (fun () -> 1)
+  let b = run (fun () -> skip! ()) with { skip () = resume 10 }
+  let c = use_pure run
+  let d = use_eff run with { skip () = resume 100 }
+  let loop acc _ 0 = acc
+  let loop acc g n = loop (acc + g ()) g (n - 1)
+  let e = loop 0 (fun () -> skip! ()) 2 with { skip () = resume 1000 }
+  a + b + c + d + e
+}
+
+main () = {
+  let id x = x
+  println (id "id: " <> show (id 1))
+
+  let count acc [] = acc
+  let count acc (_ :: rest) = count (acc + 1) rest
+  println (show (count 0 [1, 2, 3]) <> " " <> show (count 0 ["a"]))
+
+  let sign n when n < 0 = "neg"
+  let sign 0 = "zero"
+  let sign _ = "pos"
+  println (sign (-3) <> " " <> sign 0 <> " " <> sign 4)
+
+  let describe x = "<" <> show x <> ">"
+  println (describe 1 <> describe "a" <> describe (Box True))
+
+  let pair a b = show a <> "/" <> show b
+  println (pair 1 "x" <> " " <> pair True 2)
+
+  let walk _ [] = ""
+  let walk a (b :: rest) = pair a b <> ";" <> walk a rest
+  println (walk (Box 1.5) [Box 1, Box 2])
+
+  let tag x = "#" <> show x
+  println (String.join ", " (List.map tag [1, 2]))
+
+  let with_nine = pair 9
+  println (with_nine "z")
+
+  println (outer "q")
+
+  let fmt x = "local " <> show x
+  println (fmt 1)
+
+  shout_twice () with {
+    log msg = { println msg; resume () }
+  }
+
+  println (show (effects ()))
+} with console

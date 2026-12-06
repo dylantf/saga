@@ -4514,6 +4514,76 @@ result () = {
 }
 
 #[test]
+fn local_function_is_generalized() {
+    let checker = check(
+        r#"
+result () = {
+  let id x = x
+  let first x _ = x
+  (id 1, id "a", first True 2, first "b" [])
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        value_type(&checker, "result").to_string(),
+        "(Int, String, Bool, String)"
+    );
+}
+
+#[test]
+fn recursive_local_function_is_generalized_after_its_clauses() {
+    check(
+        r#"
+result () = {
+  let len acc [] = acc
+  let len acc (_ :: rest) = len (acc + 1) rest
+  len 0 [1, 2] + len 0 ["a"]
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn local_function_does_not_generalize_the_enclosing_functions_variables() {
+    // `get` returns `x`, whose type belongs to `result`: it is not
+    // generalized, so the first use fixing it to Int rules out String.
+    let Err(err) = check(
+        r#"
+result x = {
+  let get _ = x
+  let n = get 1 + 1
+  let s : String = get "s"
+  (n, s)
+}
+"#,
+    ) else {
+        panic!("expected a type error");
+    };
+    assert!(
+        err.message.contains("expected String, got Int"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn constrained_local_function_checks_the_constraint_at_each_use() {
+    let Err(err) = check(
+        r#"
+result () = {
+  let describe x = show x
+  (describe 1, describe (fun y -> y))
+}
+"#,
+    ) else {
+        panic!("expected a type error");
+    };
+    assert!(err.message.contains("no impl of Show"), "{}", err.message);
+}
+
+#[test]
 fn derive_show_simple_enum() {
     check(
         r#"

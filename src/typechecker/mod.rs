@@ -113,6 +113,8 @@ impl Checker {
             resolution: ResolutionResult::default(),
             evidence: Vec::new(),
             let_dict_params: HashMap::new(),
+            local_fun_self_refs: Vec::new(),
+            call_constraint_order: HashMap::new(),
             unify_path: Vec::new(),
             row_mode: unify::RowMode::Lenient,
             slack_rows: HashMap::new(),
