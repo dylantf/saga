@@ -1,0 +1,119 @@
+# Effect operations that take a callback
+#
+# An operation can take a function for its handler to run: a transaction
+# body, a retried request, the function a new process runs. The handler's
+# arm decides when (and whether) to call it, and calls it where the arm
+# runs. That is outside the `with` that installed the handler, so:
+#
+# 1. Effects named in the callback's type are provided by the arm. Below,
+#    `section` gives its body a `Prefix`.
+# 2. Everything else the callback performs goes to the handlers around the
+#    handler's `with`. Handlers between the operation and its handler are
+#    not involved.
+#
+# The effect declares that second part, the row its callbacks may perform,
+# once next to its name: `effect Section {..r}`. A `needs` clause writes it
+# after the effect's name, so `Section {Log}` means "Section, whose callbacks
+# log". The `with` that handles `Section` performs `Log`, so `Log` must be
+# handled outside it.
+
+effect Log {
+  fun log : String -> Unit
+}
+
+effect Prefix {
+  fun prefix : Unit -> String
+}
+
+effect Section {..r} {
+  fun section : (title: String) -> (body: Unit -> a needs {Prefix, ..r}) -> a
+}
+
+effect Fail {
+  fun fail : String -> a
+}
+
+handler console_log for Log needs {Stdio} {
+  log line = {
+    println line
+    resume ()
+  }
+}
+
+# The arm runs the body under its own `Prefix` handler, then resumes the
+# rest of the computation. Its last `log!` runs only once all of that has
+# finished, which is why "end" comes after everything else below.
+handler sections for Section needs {Log} {
+  section title body = {
+    log! $"begin {title}"
+    let value = body () with { prefix () = resume $"  [{title}] " }
+    let rest = resume value
+    log! $"end {title}"
+    rest
+  }
+}
+
+fun note : String -> Unit needs {Prefix, Log}
+note message = log! $"{prefix! ()}{message}"
+
+# The callbacks log, so the signature says `Section {Log}`. Plain `Section`
+# would be an error, which suggests `Section {Log}`: a caller has to know the
+# `with` handling `Section` needs a `Log` handler around it.
+fun price : List Int -> Int needs {Section {Log}}
+price items = section! "pricing" (fun () -> {
+  note $"{List.length items} items"
+  List.foldl (fun acc x -> acc + x) 0 items
+})
+
+# A function can pass its caller's callback on: the row it forwards goes
+# where `Section`'s does.
+fun shipping : (Unit -> Int needs {Prefix, ..r}) -> Int needs {Section {..r}}
+shipping quote = section! "shipping" quote
+
+# The `with` for `Fail` sits between the two `section!` calls and the
+# `sections` handler. It is part of the computation the arm resumes. It does
+# not stand between the callbacks and the `Log` handler, and it does not cut
+# off the code after the arm's `resume`.
+fun checkout : List Int -> Result Int String needs {Section {Log}}
+checkout items = {
+  let subtotal = price items
+  let total = subtotal + shipping (fun () -> {
+    note "flat rate"
+    5
+  })
+  if total > 100 then fail! "over budget" else Ok total
+} with {
+  fail reason = Err reason
+}
+
+fun describe : Result Int String -> String
+describe result = case result {
+  Ok total -> $"total {total}"
+  Err reason -> $"failed: {reason}"
+}
+
+main () = {
+  # `sections` is installed inside `console_log`, so the callbacks' `Log`
+  # reaches `console_log`. With the two swapped, the `with` installing
+  # `sections` would perform `Log` with no handler around it: a type error.
+  let small = checkout [10, 20, 30] with {sections, console_log}
+  println $"small order: {describe small}"
+  let large = checkout [60, 70] with {sections, console_log}
+  println $"large order: {describe large}"
+} with console
+
+# Output:
+# begin pricing
+#   [pricing] 3 items
+# begin shipping
+#   [shipping] flat rate
+# end shipping
+# end pricing
+# small order: total 65
+# begin pricing
+#   [pricing] 2 items
+# begin shipping
+#   [shipping] flat rate
+# end shipping
+# end pricing
+# large order: failed: over budget
