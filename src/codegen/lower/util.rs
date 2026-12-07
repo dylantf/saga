@@ -275,43 +275,8 @@ pub fn has_open_effect_row(ty: &Type) -> bool {
 }
 
 /// [`has_open_effect_row`] for a definition of `min_params` parameters.
-///
-/// A row naming an effect whose callbacks perform something (`Process
-/// {Log}`) counts as open too: a callback that runs natively (`spawn`'s)
-/// runs with the frame of the place the operation is performed, which must
-/// hold the handlers for what it performs, though the function does not
-/// perform it itself. Forwarding the caller's evidence carries them along. A
-/// callback run by a handler's arm uses the arm's frame and ignores it.
 pub fn has_open_effect_row_min(ty: &Type, min_params: usize) -> bool {
-    abi_arrow_rows(ty, min_params).any(|row| {
-        !row.tails.is_empty()
-            || row.effects.iter().any(|entry| {
-                crate::typechecker::entry_callback_row(entry).is_some_and(|row| !row.is_empty())
-            })
-    })
-}
-
-/// The effects named in the callback rows of the effects the arrows a call
-/// takes perform (`Stop` in `needs {Process {Stop}}`), however deeply nested.
-/// A callback run natively (`spawn`'s) finds their handlers in the frame of
-/// the place its operation is performed, so a caller forwards its own
-/// entries for them (see `EvidenceAbi::callback_effects`).
-pub fn callback_row_effects_min(ty: &Type, min_params: usize) -> Vec<String> {
-    fn collect(row: &EffectRow, out: &mut BTreeSet<String>) {
-        for entry in &row.effects {
-            if let Some(callbacks) = crate::typechecker::entry_callback_row(entry) {
-                for named in &callbacks.effects {
-                    out.insert(crate::typechecker::applied_effect_key(named));
-                }
-                collect(callbacks, out);
-            }
-        }
-    }
-    let mut out = BTreeSet::new();
-    for row in abi_arrow_rows(ty, min_params) {
-        collect(row, &mut out);
-    }
-    out.into_iter().collect()
+    abi_arrow_rows(ty, min_params).any(|row| !row.tails.is_empty())
 }
 
 /// Derive base arity and effect names from a typechecker `Type`: the arrows

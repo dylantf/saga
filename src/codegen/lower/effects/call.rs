@@ -112,12 +112,12 @@ impl<'a> Lowerer<'a> {
                 // frame its handler's arm calls it with: its named effects
                 // are the arm's, and its open row reaches the handlers around
                 // the operation's `with`, which the arm runs under. A
-                // callback run in a native context (`spawn`) has no arm to
-                // call it: it keeps the perform-site frame for everything
-                // that context does not provide.
-                if uses_native_callback_context
-                    && let Some(frame) = self.current_evidence.clone()
-                {
+                // callback run in a native context (`spawn`) is called with
+                // the frame outside the `with` that installed the native
+                // handler, plus the effects provided natively. A named
+                // effect that frame lacks (`Process` itself) is taken from
+                // the perform site, captured here.
+                if uses_native_callback_context && let Some(frame) = self.current_evidence.clone() {
                     let named_effects = absorbed_effects.cloned().unwrap_or_default();
                     tagged_callback_capture = Some((frame.var.clone(), named_effects.clone()));
                     captured_evidence_scope = Some((
@@ -175,7 +175,11 @@ impl<'a> Lowerer<'a> {
                     )
                 } else {
                     let ctor_atoms = self.constructor_atoms.clone();
-                    let callback_evidence = self.native_callback_evidence(op_name);
+                    let host = self
+                        .native_callback_host
+                        .clone()
+                        .or_else(|| self.current_evidence.clone());
+                    let callback_evidence = self.native_callback_evidence(op_name, host);
                     crate::codegen::lower::beam_interop::build_native_call(
                         op_name,
                         &param_var_strs,
@@ -293,9 +297,10 @@ impl<'a> Lowerer<'a> {
     /// `handler_canonical` identifies which handler is providing this op,
     /// used to dispatch handler-specific lowerings (e.g. beam_ref vs ets_ref).
     /// Tagged closures: wrap a callback value run natively (`spawn`'s) so
-    /// that it runs with the perform-site frame `captured`, except that
-    /// `named_effects` (those its parameter type names) come from the frame
-    /// it is called with. See "Effect-Operation Callbacks" in
+    /// that it runs with the frame it is called with, plus the entries for
+    /// `named_effects` (those its parameter type names) that frame lacks,
+    /// taken from the perform-site frame `captured`. See
+    /// "Effect-Operation Callbacks" in
     /// `docs/effect-implementation.md`. A value that is not of effectful
     /// function type needs no evidence and is returned as is.
     fn overlay_callback_value(
@@ -333,7 +338,7 @@ impl<'a> Lowerer<'a> {
         let call = self.tagged_cps_apply(&func_var, &user_params, &merged, "_ReturnK");
         let body = CExpr::Let(
             merged,
-            Box::new(evidence::append_tail(
+            Box::new(evidence::fill_named(
                 CExpr::Var(ev_param),
                 CExpr::Var(captured.to_string()),
                 named_effects,
@@ -355,7 +360,11 @@ impl<'a> Lowerer<'a> {
     /// context, so the effects that context provides natively (Actor) are
     /// installed as entries of native op closures over the current frame.
     /// `None` for an op that runs no callback.
-    pub(crate) fn native_callback_evidence(&mut self, op_name: &str) -> Option<CExpr> {
+    pub(crate) fn native_callback_evidence(
+        &mut self,
+        op_name: &str,
+        frame: Option<EvidenceFrame>,
+    ) -> Option<CExpr> {
         if !crate::codegen::lower::beam_interop::native_op_runs_callback(op_name) {
             return None;
         }
@@ -367,7 +376,7 @@ impl<'a> Lowerer<'a> {
             .collect();
         native_effects.sort();
         native_effects.dedup();
-        let mut evidence = match &self.current_evidence {
+        let mut evidence = match &frame {
             Some(frame) => CExpr::Var(frame.var.clone()),
             None => CExpr::Tuple(Vec::new()),
         };
@@ -423,7 +432,8 @@ impl<'a> Lowerer<'a> {
             )
         } else {
             let ctor_atoms = self.constructor_atoms.clone();
-            let callback_evidence = self.native_callback_evidence(op_name);
+            let frame = self.current_evidence.clone();
+            let callback_evidence = self.native_callback_evidence(op_name, frame);
             crate::codegen::lower::beam_interop::build_native_call(
                 op_name,
                 &param_vars,

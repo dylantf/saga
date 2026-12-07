@@ -540,6 +540,7 @@ impl<'a> Lowerer<'a> {
                 .unwrap_or_else(|| crate::codegen::runtime_shape::CallableAbi::pure(arity));
             debug_assert_eq!(callable_abi.expanded_arity(), arity);
             let saved_direct_ops = std::mem::take(&mut self.direct_ops);
+            let saved_native_callback_host = self.native_callback_host.take();
 
             let has_effects = callable_abi.evidence.is_some();
             let base_arity = callable_abi.user_arity;
@@ -735,6 +736,7 @@ impl<'a> Lowerer<'a> {
             };
 
             self.direct_ops = saved_direct_ops;
+            self.native_callback_host = saved_native_callback_host;
             self.current_evidence = saved_evidence;
 
             // fun_span is available for future use (e.g. function-level metadata)

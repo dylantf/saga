@@ -7861,6 +7861,62 @@ result () = show ((work () with beam_actor) with { stop i = resume i })
     check_result_string("spawn_inside_delimited", src, "117");
 }
 
+/// What a spawned function performs beyond what `spawn` provides goes to
+/// the handlers around the `with` that installed `beam_actor`, as `Process
+/// {Stop}` says, not to a `with` between `spawn!` and `beam_actor`. Also for
+/// a `spawn!` in a function called under `beam_actor`, one inside a spawned
+/// function (under a `with` of the child's own), and one in a function a
+/// child calls. Each process sends `stop!` times its own place value, so a
+/// wrong handler (1, 3 or 4 instead of 2) shows in its digit.
+#[test]
+fn spawned_functions_use_the_handlers_around_beam_actor() {
+    let src = r#"module Main
+
+import Std.Actor (Actor, Process, Pid, beam_actor)
+
+effect Stop { fun stop : Unit -> Int }
+
+fun recv : Unit -> Int needs {Actor Int}
+recv () = receive {
+  n -> n
+  after 2000 -> -100000
+}
+
+fun relay : Pid Int -> Unit needs {Process {Stop}, Stop}
+relay me = {
+  let _ = spawn! (fun () -> send! me (stop! () * 100))
+  ()
+} with { stop () = resume 4 }
+
+fun remote : Pid Int -> Unit needs {Process {Stop}, Stop}
+remote me = {
+  let _ = spawn! (fun () -> send! me (stop! () * 1000))
+  ()
+} with { stop () = resume 1 }
+
+fun run : Unit -> Int needs {Stop}
+run () = {
+  let me = self! ()
+  let _ = {
+    let _ = spawn! (fun () -> {
+      send! me (stop! ())
+      let _ = {
+        let _ = spawn! (fun () -> send! me (stop! () * 10))
+        ()
+      } with { stop () = resume 3 }
+      relay me
+    })
+    remote me
+  } with { stop () = resume 1 }
+  recv () + recv () + recv () + recv ()
+} with beam_actor
+
+pub fun result : Unit -> String
+result () = show (run () with { stop () = resume 2 })
+"#;
+    check_result_string("spawned_use_beam_actor_handlers", src, "2222");
+}
+
 /// A handler value only known at runtime (here a parameter) is installed by
 /// the general lowering: whether its arms use the value of `resume` or have
 /// a `finally` block is not known where the `with` is lowered. Under the
@@ -9630,7 +9686,10 @@ import Lib (Twice, Ask, times_ten, body)
 pub fun result : Unit -> String
 result () = show ((body () with { ask () = resume 4 }) with times_ten)
 "#;
-    let message =
-        typecheck_error_cross_module("callback_rows_cross_module_rejected", &[("lib/Lib.saga", lib)], wrong_order);
+    let message = typecheck_error_cross_module(
+        "callback_rows_cross_module_rejected",
+        &[("lib/Lib.saga", lib)],
+        wrong_order,
+    );
     assert!(message.contains("Ask"), "{message}");
 }

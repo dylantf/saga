@@ -297,6 +297,7 @@ impl<'a> Lowerer<'a> {
                 let captured_evidence =
                     self.function_value_captured_evidence.get(&expr.id).cloned();
                 let saved_evidence = self.current_evidence.clone();
+                let mut saved_native_callback_host = None;
                 let mut callback_tail_binding = None;
                 // An effectful lambda resolves its operations against the
                 // evidence it is *called* with, so per-handler fast-path facts
@@ -333,7 +334,7 @@ impl<'a> Lowerer<'a> {
                             let merged = self.fresh();
                             callback_tail_binding = Some((
                                 merged.clone(),
-                                evidence::append_tail(
+                                evidence::fill_named(
                                     CExpr::Var(evidence_param.clone()),
                                     CExpr::Var(captured.var.clone()),
                                     named_effects,
@@ -343,6 +344,12 @@ impl<'a> Lowerer<'a> {
                         },
                     );
                     self.current_evidence = Some(EvidenceFrame::new(evidence_var, shape.clone()));
+                    if captured_evidence.is_some() {
+                        saved_native_callback_host = Some(std::mem::replace(
+                            &mut self.native_callback_host,
+                            self.current_evidence.clone(),
+                        ));
+                    }
                     is_effectful_lambda = true;
                 }
                 let effect_return_k =
@@ -358,6 +365,9 @@ impl<'a> Lowerer<'a> {
                 };
                 self.restore_dynamic_handler_pattern_vars(saved_handler_vars);
                 self.current_evidence = saved_evidence;
+                if let Some(host) = saved_native_callback_host {
+                    self.native_callback_host = host;
+                }
                 if let Some((static_tail_resume_ops, no_resume_ops)) = saved_fast_path_ops {
                     self.static_tail_resume_ops = static_tail_resume_ops;
                     self.no_resume_ops = no_resume_ops;
