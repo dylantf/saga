@@ -218,6 +218,7 @@ fn hash_impl_info<H: Hasher>(info: &typechecker::ImplInfo, state: &mut H) {
 
 fn hash_effect_def_info<H: Hasher>(info: &typechecker::EffectDefInfo, state: &mut H) {
     info.type_params.hash(state);
+    info.callback_row.hash(state);
     hash_vec(&info.ops, state, |op, state| {
         op.name.hash(state);
         op.effect_name.hash(state);

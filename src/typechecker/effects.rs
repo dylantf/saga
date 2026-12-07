@@ -148,6 +148,33 @@ impl Checker {
         for _ in args.len()..param_count {
             args.push(self.fresh_var());
         }
+        // An effect declared with a callback row carries it as its last
+        // argument: `Twice {Ask}`, and plain `Twice` for `Twice {}`.
+        let has_callback_row = self
+            .effects
+            .get(&resolved_name)
+            .is_some_and(|info| info.callback_row.is_some());
+        match (&effect_ref.callback_row, has_callback_row) {
+            (Some(row), true) => {
+                let row = self.convert_needs_row(&row.effects, &row.row_vars, params);
+                args.push(super::callback_row_arg(row));
+            }
+            (None, true) => args.push(super::callback_row_arg(EffectRow::empty())),
+            (Some(row), false) => {
+                if self.effects.contains_key(&resolved_name) {
+                    self.collected_diagnostics.push(Diagnostic::error_at(
+                        row.span,
+                        format!(
+                            "`{}` has no callback row: only an effect declared with one (`effect \
+                             {} {{..r}} {{ ... }}`) is written with the row its operations' \
+                             callbacks perform",
+                            effect_ref.name, effect_ref.name
+                        ),
+                    ));
+                }
+            }
+            (None, false) => {}
+        }
         args
     }
 
@@ -197,6 +224,7 @@ impl Checker {
         let body_effs = self.normalize_row_at(body_effs, span)?;
         for entry in &body_effs.effects {
             if let Some(decl) = declared.effects.iter().find(|d| d.matches(entry)) {
+                self.check_callback_row_declared(entry, decl, label, span)?;
                 self.unify_family(decl, entry)
                     .map_err(|e| e.with_span(span))?;
             }
@@ -288,6 +316,91 @@ impl Checker {
                 ),
             ))
         }
+    }
+
+    /// What the body's callbacks of a callback-row effect perform
+    /// (`Twice {Ask}`) must be named by the declared row of the effect: the
+    /// `with` handling the effect performs it, so callers have to know.
+    fn check_callback_row_declared(
+        &mut self,
+        body: &EffectEntry,
+        declared: &EffectEntry,
+        label: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let (Some(body_row), Some(declared_row)) = (
+            super::entry_callback_row(body),
+            super::entry_callback_row(declared),
+        ) else {
+            return Ok(());
+        };
+        let body_row = self.sub.apply_effect_row(body_row);
+        let declared_row = self.sub.apply_effect_row(declared_row);
+        let mut missing: Vec<String> = body_row
+            .effects
+            .iter()
+            .filter(|e| !declared_row.effects.iter().any(|d| d.matches(e)))
+            .map(|e| self.prettify_effect_entry(e))
+            .collect();
+        let declared_tails = declared_row.tail_var_ids();
+        for tail in body_row.tail_var_ids() {
+            if !declared_tails.contains(&tail)
+                && let Some(rigid) = self.rigid_row_var_for(tail)
+            {
+                missing.push(format!("..{}", rigid.name));
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort();
+        let family = body.name.rsplit('.').next().unwrap_or(&body.name);
+        if body_row.effects.iter().any(|e| e.matches(body))
+            && !declared_row.effects.iter().any(|e| e.matches(body))
+        {
+            return Err(Diagnostic::error_at(
+                span,
+                format!(
+                    "{label} passes callbacks that perform `{family}` itself to operations of \
+                     `{family}`. A callback runs where its operation is handled, outside the \
+                     `with` handling `{family}`, so the callback's own `{family}` needs another \
+                     handler further out, written `{family} {{{family}}}` (and one more for \
+                     each further level, which a function whose callback calls the function \
+                     itself cannot have)"
+                ),
+            ));
+        }
+        let mut wanted: Vec<String> = declared_row
+            .effects
+            .iter()
+            .map(|e| self.prettify_effect_entry(e))
+            .collect();
+        wanted.extend(missing.iter().cloned());
+        for tail in declared_tails {
+            if let Some(rigid) = self.rigid_row_var_for(tail) {
+                wanted.push(format!("..{}", rigid.name));
+            }
+        }
+        let mut head = vec![family.to_string()];
+        let type_args = &body.args[..body.args.len().saturating_sub(1)];
+        if !type_args.is_empty() {
+            let shown = self.prettify_effect_entry(&EffectEntry {
+                name: body.name.clone(),
+                args: type_args.to_vec(),
+            });
+            head = vec![shown];
+        }
+        let wanted = format!("{} {{{}}}", head.join(" "), wanted.join(", "));
+        Err(Diagnostic::error_at(
+            span,
+            format!(
+                "{label} passes callbacks that perform {{{}}} to operations of `{family}`. A \
+                 callback runs where its operation is handled, so the `with` handling \
+                 `{family}` performs what it does, and the 'needs' clause has to say so: \
+                 write `{wanted}`",
+                missing.join(", ")
+            ),
+        ))
     }
 
     /// Find which effect an operation belongs to. Returns the canonical
@@ -469,7 +582,23 @@ impl Checker {
         }
         // Reuse cached mapping or create fresh vars for effect-level type params
         let mut mapping = if let Some(cached) = self.effect_meta.type_param_cache.get(effect_name) {
-            cached.clone()
+            // A cache seeded from a signature's type arguments (`needs
+            // {Scoped Int}`) has no entry for the callback row.
+            let mut cached = cached.clone();
+            let missing: Vec<u32> = type_params
+                .iter()
+                .copied()
+                .filter(|id| !cached.contains_key(id))
+                .collect();
+            if !missing.is_empty() {
+                for id in missing {
+                    cached.insert(id, self.fresh_var());
+                }
+                self.effect_meta
+                    .type_param_cache
+                    .insert(effect_name.to_string(), cached.clone());
+            }
+            cached
         } else {
             let mapping: std::collections::HashMap<u32, Type> = type_params
                 .iter()
@@ -616,7 +745,9 @@ impl Checker {
                     format!("effect '{}' has no operation '{}'", effect_name, op_name),
                 )
             })?;
-            Ok(self.instantiate_effect_op(&canonical, op, &info.type_params))
+            let mut params = info.type_params.clone();
+            params.extend(info.callback_row);
+            Ok(self.instantiate_effect_op(&canonical, op, &params))
         } else {
             let eff_name = match self.resolve_bare_effect_op(op_name) {
                 BareEffectOpResolution::Missing => {
@@ -648,7 +779,8 @@ impl Checker {
                     Diagnostic::error_at(span, format!("undefined effect operation: {}", op_name))
                 })?
                 .clone();
-            let type_params = info.type_params.clone();
+            let mut type_params = info.type_params.clone();
+            type_params.extend(info.callback_row);
             Ok(self.instantiate_effect_op(&eff_name, &op, &type_params))
         }
     }

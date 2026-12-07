@@ -17,10 +17,10 @@
 # failure unwinds through them newest first and the compensations run in
 # reverse order on their own.
 
-effect Saga {
+effect Saga {..e} {
   fun step : (action: Unit -> a needs {..e})
     -> (compensate: a -> Unit needs {..e})
-    -> a needs {..e}
+    -> a
 }
 
 effect Fail {
@@ -33,7 +33,7 @@ effect Fail {
 # The `step` arm uses `resume` in the middle rather than at the end: it needs
 # to see how the rest of the workflow turned out before deciding whether to
 # undo its own action.
-fun run_saga : (Unit -> a needs {Saga, Fail, ..e}) -> Result a String
+fun run_saga : (Unit -> a needs {Saga {..e}, Fail, ..e}) -> Result a String
   needs {..e}
 run_saga workflow =
   workflow () with {
@@ -86,7 +86,7 @@ record Receipt {
 # The business logic. Nothing here mentions rollback: each step names its
 # own undo, and a failure anywhere is a plain `fail!`.
 fun place_order : Order -> Receipt
-  needs {Saga, Fail, Inventory, Payments, Shipping}
+  needs {Saga {Inventory, Payments}, Fail, Shipping}
 place_order order = {
   let reservation =
     step! (fun () -> reserve! order.sku order.qty) (fun r -> release! r)

@@ -306,6 +306,38 @@ impl Type {
     }
 }
 
+/// The name of the type constructor that wraps an effect entry's callback
+/// row (`Twice {Ask}`). Not a name a program can write.
+pub const CALLBACK_ROW_CON: &str = "{callbacks}";
+
+/// The last argument of an entry for an effect declared with a callback row
+/// (`effect Twice {..r}`): what the callbacks of its operations perform,
+/// where the operation is handled. Carried as a type (a `Unit -> Unit`
+/// arrow with that row, under `CALLBACK_ROW_CON`) so that it is substituted,
+/// unified and generalized like any other row.
+pub fn callback_row_arg(row: EffectRow) -> Type {
+    Type::Con(
+        CALLBACK_ROW_CON.into(),
+        vec![Type::Fun(Box::new(Type::unit()), Box::new(Type::unit()), row)],
+    )
+}
+
+/// The row a callback-row argument (`callback_row_arg`) carries.
+pub fn callback_row_of(arg: &Type) -> Option<&EffectRow> {
+    match arg {
+        Type::Con(name, args) if name == CALLBACK_ROW_CON => match args.first() {
+            Some(Type::Fun(_, _, row)) => Some(row),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The callback row of an effect entry, if its effect declares one.
+pub fn entry_callback_row(entry: &EffectEntry) -> Option<&EffectRow> {
+    entry.args.last().and_then(callback_row_of)
+}
+
 /// The argument of a `Handler` type that carries its `needs` row.
 pub fn handler_needs_arg(needs: EffectRow) -> Type {
     Type::Fun(Box::new(Type::unit()), Box::new(Type::unit()), needs)
@@ -335,14 +367,20 @@ pub fn handler_effect_args(args: &[Type]) -> &[Type] {
 }
 
 fn fmt_row_entries(row: &EffectRow, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "needs {{")?;
+    write!(f, "needs ")?;
+    fmt_row_braces(row, f)
+}
+
+/// `{A, B x, ..r}`: a row's entries and tails in braces.
+fn fmt_row_braces(row: &EffectRow, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{{")?;
     for (i, entry) in row.effects.iter().enumerate() {
         if i > 0 {
             write!(f, ", ")?;
         }
         write!(f, "{}", entry.name)?;
         for arg in &entry.args {
-            write!(f, " {}", arg)?;
+            fmt_effect_arg(arg, f)?;
         }
     }
     for (i, tail) in row.tails.iter().enumerate() {
@@ -352,6 +390,25 @@ fn fmt_row_entries(row: &EffectRow, f: &mut std::fmt::Formatter<'_>) -> std::fmt
         write!(f, "..{}", tail)?;
     }
     write!(f, "}}")
+}
+
+/// One argument of an effect application, with its leading space. A
+/// callback row is shown in braces (`Twice {Ask}`), and not at all when it
+/// is empty (`Twice`).
+fn fmt_effect_arg(arg: &Type, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match callback_row_of(arg) {
+        Some(row) if row.is_empty() => Ok(()),
+        Some(row) => {
+            write!(f, " ")?;
+            fmt_row_braces(row, f)
+        }
+        None => match arg {
+            Type::Con(n, inner_args) if !inner_args.is_empty() && bare_type_name(n) != "Tuple" => {
+                write!(f, " ({})", arg)
+            }
+            _ => write!(f, " {}", arg),
+        },
+    }
 }
 
 impl std::fmt::Display for Type {
@@ -369,6 +426,10 @@ impl std::fmt::Display for Type {
                 }
                 Ok(())
             }
+            Type::Con(name, _) if name == CALLBACK_ROW_CON => match callback_row_of(self) {
+                Some(row) => fmt_row_braces(row, f),
+                None => write!(f, "{{}}"),
+            },
             Type::Con(name, args) if is_handler_type_name(name) => {
                 write!(f, "Handler")?;
                 for arg in handler_effect_args(args) {
@@ -409,14 +470,7 @@ impl std::fmt::Display for Type {
                     for arg in args {
                         // Wrap multi-arg type applications in parens for readability,
                         // but not tuples (they already render as (A, B))
-                        match arg {
-                            Type::Con(n, inner_args)
-                                if !inner_args.is_empty() && bare_type_name(n) != "Tuple" =>
-                            {
-                                write!(f, " ({})", arg)?;
-                            }
-                            _ => write!(f, " {}", arg)?,
-                        }
+                        fmt_effect_arg(arg, f)?;
                     }
                     Ok(())
                 }
@@ -621,8 +675,58 @@ impl Substitution {
                 id
             )));
         }
+        // Inside an effect's argument, such as its callback row (`Twice
+        // {..r}` with `r` bound to a row naming `Twice {..r}` again).
+        if row
+            .effects
+            .iter()
+            .any(|entry| entry.args.iter().any(|arg| self.mentions_row(id, arg)))
+        {
+            return Err(Diagnostic::error(
+                "infinite effect row: the callbacks of an operation perform that operation's \
+                 effect again, nested without end. A callback runs where its operation is \
+                 handled, so each level needs another handler further out; this happens when a \
+                 function's callback to an operation calls the function itself"
+                    .to_string(),
+            ));
+        }
         self.row_map.insert(id, row);
         Ok(())
+    }
+
+    /// Whether the row variable `id` occurs in `ty`, following bindings.
+    fn mentions_row(&self, id: u32, ty: &Type) -> bool {
+        match ty {
+            Type::Var(other) => {
+                *other == id
+                    || self
+                        .map
+                        .get(other)
+                        .is_some_and(|resolved| self.mentions_row(id, resolved))
+            }
+            Type::Fun(a, b, row) => {
+                self.mentions_row(id, a) || self.mentions_row(id, b) || self.row_mentions(id, row)
+            }
+            Type::Con(_, args) => args.iter().any(|a| self.mentions_row(id, a)),
+            Type::Record(fields) => fields.iter().any(|(_, ty)| self.mentions_row(id, ty)),
+            Type::Error => false,
+        }
+    }
+
+    fn row_mentions(&self, id: u32, row: &EffectRow) -> bool {
+        row.tails.iter().any(|tail| match tail {
+            Type::Var(other) => {
+                *other == id
+                    || self
+                        .row_map
+                        .get(other)
+                        .is_some_and(|bound| self.row_mentions(id, bound))
+            }
+            other => self.mentions_row(id, other),
+        }) || row
+            .effects
+            .iter()
+            .any(|entry| entry.args.iter().any(|arg| self.mentions_row(id, arg)))
     }
 
     /// Bind a type variable to a type, with occurs check.

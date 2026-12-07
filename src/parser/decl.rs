@@ -100,6 +100,7 @@ impl Parser {
             id: NodeId::fresh(),
             name,
             type_args,
+            callback_row: None,
             span,
         })
     }
@@ -655,6 +656,18 @@ impl Parser {
         while matches!(self.peek(), Token::Ident(_) | Token::LParen) {
             type_params.push(self.parse_type_param()?);
         }
+        // `effect Twice {..r} { ... }`: the row the operations' callbacks
+        // perform.
+        let mut callback_row = None;
+        if matches!(self.peek(), Token::LBrace) && matches!(self.peek_at(1), Token::DotDot) {
+            self.advance(); // consume '{'
+            let dot_span = self.tokens[self.pos].span;
+            self.advance(); // consume '..'
+            let row_name = self.expect_ident()?;
+            let end_span = self.tokens[self.pos - 1].span;
+            self.expect(Token::RBrace)?;
+            callback_row = Some((row_name, dot_span.to(end_span)));
+        }
         self.expect(Token::LBrace)?;
 
         let mut operations = Vec::new();
@@ -708,6 +721,7 @@ impl Parser {
             dangling_trivia,
             name_span,
             type_params,
+            callback_row,
             operations,
             span: start.to(end),
         })
@@ -1479,7 +1493,21 @@ impl Parser {
                 let end_span = self.tokens[self.pos - 1].span;
                 row_vars.push((name, dot_span.to(end_span)));
             } else {
-                effects.push(self.parse_effect_ref()?);
+                let mut effect = self.parse_effect_ref()?;
+                // `Twice {Ask, ..r}`: what the effect's callbacks perform.
+                if matches!(self.peek(), Token::LBrace) {
+                    let row_start = self.tokens[self.pos].span;
+                    let (effects, row_vars) = self.parse_needs_row()?;
+                    let row_end = self.tokens[self.pos - 1].span;
+                    let span = row_start.to(row_end);
+                    effect.span = effect.span.to(row_end);
+                    effect.callback_row = Some(CallbackRow {
+                        effects,
+                        row_vars,
+                        span,
+                    });
+                }
+                effects.push(effect);
             }
             if matches!(self.peek(), Token::Comma) {
                 self.advance();

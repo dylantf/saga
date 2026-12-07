@@ -12,6 +12,12 @@ use crate::typechecker::{Scheme, Type};
 pub struct EvidenceAbi {
     static_effects: Vec<String>,
     is_open_row: bool,
+    /// Effects named in the callback rows of the callable's row (`Stop` in
+    /// `needs {Process {Stop}}`), which it does not perform itself. A
+    /// callback run natively (`spawn`'s) looks them up in the frame the
+    /// operation is performed in, so a caller whose frame holds them as
+    /// static entries forwards those (`EvidenceReframePlan::between`).
+    callback_effects: Vec<String>,
 }
 
 impl EvidenceAbi {
@@ -26,7 +32,16 @@ impl EvidenceAbi {
         Self {
             static_effects,
             is_open_row,
+            callback_effects: Vec::new(),
         }
+    }
+
+    /// This ABI with the effects named in its callback rows.
+    pub fn with_callback_effects(mut self, effects: Vec<String>) -> Self {
+        self.callback_effects = effects;
+        self.callback_effects.sort();
+        self.callback_effects.dedup();
+        self
     }
 
     pub fn closed<I, S>(effects: I) -> Self
@@ -43,6 +58,10 @@ impl EvidenceAbi {
 
     pub fn is_open(&self) -> bool {
         self.is_open_row
+    }
+
+    pub fn callback_effects(&self) -> &[String] {
+        &self.callback_effects
     }
 
     /// Record a handler installed into this frame's ABI: the installed effect
@@ -163,8 +182,17 @@ impl EvidenceReframePlan {
                     // variable denotes the already-tagged source tail; source
                     // declaration slots (for example Router.Skip) are not part
                     // of it and must not leak across the boundary.
+                    // The handlers for what the target's callback rows
+                    // name are forwarded when the source holds them
+                    // statically (one a `with` installed, say).
                     forward_static_positions: if source.is_open() {
-                        Vec::new()
+                        source
+                            .static_slots()
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, tag)| target.callback_effects.contains(tag))
+                            .map(|(i, _)| i + 1)
+                            .collect()
                     } else {
                         (1..=source.static_slots().len()).collect()
                     },
@@ -322,10 +350,13 @@ impl CallableAbi {
             return Self::pure(0);
         }
         let (user_arity, effects) = util::arity_and_effects_from_type_min(ty, min_params);
+        let callback_effects =
+            canonicalize_effects(util::callback_row_effects_min(ty, min_params));
         let evidence = EvidenceAbi::new(
             canonicalize_effects(effects),
             util::has_open_effect_row_min(ty, min_params),
-        );
+        )
+        .with_callback_effects(callback_effects);
         if evidence.static_effects.is_empty() && !evidence.is_open_row {
             Self::pure(user_arity)
         } else {

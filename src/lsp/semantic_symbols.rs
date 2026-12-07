@@ -304,6 +304,11 @@ fn add_effect_ref_symbol(
     for type_expr in &effect_ref.type_args {
         add_type_expr_symbols(index, uri, line_index, source, type_expr, check);
     }
+    if let Some(row) = &effect_ref.callback_row {
+        for inner in &row.effects {
+            add_effect_ref_symbol(index, uri, line_index, source, inner, check);
+        }
+    }
 }
 
 fn add_handler_ref_symbol(

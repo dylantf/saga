@@ -232,6 +232,19 @@ pub struct EffectRef {
     pub id: NodeId,
     pub name: String,
     pub type_args: Vec<TypeExpr>,
+    /// What the callbacks of the effect's operations perform, for an effect
+    /// declared with a callback row: `{Ask, ..r}` in `Twice {Ask, ..r}`.
+    /// `None` is the empty row.
+    pub callback_row: Option<CallbackRow>,
+    pub span: Span,
+}
+
+/// The row of an effect's callbacks, written after the effect in a `needs`
+/// row (`Twice {Ask}`) or declared on the effect (`effect Twice {..r}`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallbackRow {
+    pub effects: Vec<EffectRef>,
+    pub row_vars: Vec<(String, Span)>,
     pub span: Span,
 }
 
@@ -419,6 +432,10 @@ pub enum Decl {
         name: String,
         name_span: Span,
         type_params: Vec<TypeParam>,
+        /// The row variable of the effect's callbacks: `r` in
+        /// `effect Twice {..r} { ... }`. An operation's callback performs it
+        /// where the operation is handled.
+        callback_row: Option<(String, Span)>,
         operations: Vec<Annotated<EffectOp>>,
         /// Comments before the closing `}` with no following sibling
         dangling_trivia: Vec<Trivia>,

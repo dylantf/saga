@@ -946,18 +946,20 @@ impl Risky for Int needs {Oops} {
 }
 
 #[test]
-fn handler_arm_cannot_handle_around_an_operations_open_callback_row() {
-    rejected(
+fn inline_arm_may_handle_what_the_callbacks_it_handles_perform() {
+    // The callback runs in the arm, so a handler the arm installs around it
+    // serves it, and the `with` does not perform what it handled.
+    accepted(
         "
-effect Scope {
-  fun scoped : (Unit -> Int needs {..e}) -> Int needs {..e}
+effect Scope {..e} {
+  fun scoped : (Unit -> Int needs {..e}) -> Int
 }
 
-run () = scoped! pure_int with {
+fun run : Unit -> Int
+run () = scoped! (fun () -> oops! 1) with {
   scoped body = resume (body () with { oops n = resume (n + 1) })
 }
 ",
-        &["cannot handle `Oops` here"],
     );
 }
 
@@ -1108,8 +1110,8 @@ fn one_handlers_arm_does_not_fix_an_operations_row_for_other_handlers() {
     // operation's row variables.
     accepted(
         "
-effect Scope {
-  fun scoped : (Unit -> Int needs {..r}) -> Int needs {..r}
+effect Scope {..r} {
+  fun scoped : (Unit -> Int needs {..r}) -> Int
 }
 
 fun run_closed : (Unit -> Int needs {Plain}) -> Int needs {Plain}

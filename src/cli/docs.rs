@@ -376,6 +376,7 @@ fn render_effect_decl(out: &mut String, decl: &Decl) {
         name,
         doc,
         type_params,
+        callback_row,
         operations,
         ..
     } = decl
@@ -388,6 +389,9 @@ fn render_effect_decl(out: &mut String, decl: &Decl) {
     write!(out, "effect {}", name).unwrap();
     for p in type_params {
         write!(out, " {}", p).unwrap();
+    }
+    if let Some((row, _)) = callback_row {
+        write!(out, " {{..{}}}", row).unwrap();
     }
     writeln!(out, " {{").unwrap();
     for op in operations {
@@ -654,11 +658,21 @@ fn write_needs_row<S>(out: &mut String, effects: &[EffectRef], effect_row_var: &
 }
 
 fn format_effect_ref(e: &EffectRef) -> String {
-    if e.type_args.is_empty() {
+    let head = if e.type_args.is_empty() {
         e.name.clone()
     } else {
         let args: Vec<String> = e.type_args.iter().map(format_type_expr).collect();
         format!("{} {}", e.name, args.join(" "))
+    };
+    match &e.callback_row {
+        None => head,
+        Some(row) => {
+            let mut parts: Vec<String> = row.effects.iter().map(format_effect_ref).collect();
+            for (var, _) in &row.row_vars {
+                parts.push(format!("..{}", var));
+            }
+            format!("{} {{{}}}", head, parts.join(", "))
+        }
     }
 }
 

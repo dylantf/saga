@@ -23,6 +23,10 @@ pub(crate) enum UnifyStep {
     EffectArg,
     /// Into the `needs` row of a `Handler` type (its last argument).
     HandlerNeeds,
+    /// Into the callback row of an effect in a row (`Twice {..}`). The row
+    /// is covariant: performing less through an operation's callbacks than
+    /// another is fine wherever the row holding the effect may perform less.
+    CallbackRow,
 }
 
 /// How `check_signature_vars_abstract` describes a declaration in its
@@ -154,6 +158,14 @@ impl DirectShape {
     /// `with` installing it provides the larger row), after walking through
     /// literal structure that mirrors leading type steps.
     fn is_direct(&self, path: &[UnifyStep]) -> bool {
+        if path.contains(&UnifyStep::CallbackRow) {
+            let path: Vec<UnifyStep> = path
+                .iter()
+                .filter(|step| **step != UnifyStep::CallbackRow)
+                .cloned()
+                .collect();
+            return self.is_direct(&path);
+        }
         let Some(first) = path.first() else {
             return true;
         };
@@ -444,6 +456,15 @@ impl Checker {
         for entry1 in &r1.effects {
             if let Some(entry2) = r2.effects.iter().find(|e| e.matches(entry1)) {
                 for (t1, t2) in entry1.args.iter().zip(entry2.args.iter()) {
+                    if let (Some(c1), Some(c2)) =
+                        (super::callback_row_of(t1), super::callback_row_of(t2))
+                    {
+                        self.unify_path.push(UnifyStep::CallbackRow);
+                        let result = self.unify_effect_rows(c1, c2);
+                        self.unify_path.pop();
+                        result?;
+                        continue;
+                    }
                     self.unify_step(UnifyStep::EffectArg, t1, t2)?;
                 }
             }
@@ -1570,10 +1591,10 @@ impl Checker {
     ///
     /// `allow_closing` is for handler arms. An arm may hand an operation's
     /// callback on to something that accepts fewer effects, which closes the
-    /// callback's row variable; the callback still finds the effects of that
-    /// row at the place the operation was performed (see "Effect-Operation
-    /// Callbacks With Open Tails" in `docs/effect-implementation.md`), not
-    /// at whatever the arm installs around it.
+    /// callback's row variable. The `with` installing the handler performs
+    /// the whole callback row all the same (see "Operations that carry a
+    /// callback" in `docs/effect-implementation.md`), so what the callback
+    /// performs beyond what the arm handles reaches the handlers around it.
     pub(crate) fn check_rigid_row_vars_abstract(
         &mut self,
         rigid: &HashMap<u32, super::RigidRowVar>,
@@ -2564,7 +2585,7 @@ impl Checker {
 
     /// The row of a `needs {...}` clause in a type: its effects, and its row
     /// variables, which are the type's own named variables (`params`).
-    fn convert_needs_row(
+    pub(crate) fn convert_needs_row(
         &mut self,
         effects: &[crate::ast::EffectRef],
         effect_row_var: &[(String, crate::token::Span)],

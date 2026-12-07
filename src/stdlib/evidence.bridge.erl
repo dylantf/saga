@@ -249,21 +249,25 @@ apply_op({'$saga_lifted', Op, Ref, T, I}, ArgsAndK) ->
     lifted(Op, Args, K, Ref, T, I);
 apply_op(Op, ArgsAndK) -> erlang:apply(Op, ArgsAndK).
 
-%% An operation given a callback (a tagged closure) is not suspended: its
-%% handler's arm runs the callback and then resumes, and the meta continuation
-%% current at that resume cannot be passed through the arm's code. It is
-%% performed where it stands, by the handler the computation of the `with'
-%% Ref currently runs under (`current_handler/4').
+%% An operation suspends to its handler. One given a callback is no
+%% exception: the arm calls the callback where it runs, with its own frame.
+%% A handler taken from the frame a computation was resumed in (`reroot/4')
+%% runs in that computation's extent (`rerooted/3'), so that a native one
+%% passes the binding on: the function `spawn' starts runs under the
+%% handlers the computation runs under.
 lifted(Op, Args, K, Ref, Tag, I) ->
-    case lists:any(fun({'$saga_cps', _}) -> true; (_) -> false end, Args) of
-        true -> apply_op(current_handler(Op, Ref, Tag, I), Args ++ [K]);
-        false ->
-            {'$saga_meta',
-             fun(Mk) ->
-                     apply_op(handler_for(Op, Ref, Tag, I, Mk),
-                              Args ++ [fun(V) -> resume_into(Ref, K, V, Mk) end])
-             end}
-    end.
+    {'$saga_meta',
+     fun(Mk) ->
+             Handler = handler_for(Op, Ref, Tag, I, Mk),
+             Call = fun() ->
+                            apply_op(Handler,
+                                     Args ++ [fun(V) -> resume_into(Ref, K, V, Mk) end])
+                    end,
+             case Mk of
+                 {mk, _, {reroot, _, _, _} = Last, _} -> in_extent(Last, Call);
+                 _ -> Call()
+             end
+     end}.
 
 %% The handler a suspension goes to: the one in the frame the `with' lifted,
 %% unless its meta continuation ends at a `resume' that delimits the

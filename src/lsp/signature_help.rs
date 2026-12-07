@@ -780,7 +780,7 @@ fn format_type_expr(ty: &ast::TypeExpr) -> String {
 }
 
 fn format_effect_ref(effect: &ast::EffectRef) -> String {
-    if effect.type_args.is_empty() {
+    let head = if effect.type_args.is_empty() {
         effect.name.clone()
     } else {
         let args = effect
@@ -790,5 +790,15 @@ fn format_effect_ref(effect: &ast::EffectRef) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         format!("{} {}", effect.name, args)
+    };
+    match &effect.callback_row {
+        None => head,
+        Some(row) => {
+            let mut parts: Vec<String> = row.effects.iter().map(format_effect_ref).collect();
+            for (var, _) in &row.row_vars {
+                parts.push(format!("..{}", var));
+            }
+            format!("{} {{{}}}", head, parts.join(", "))
+        }
     }
 }

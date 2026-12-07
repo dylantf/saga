@@ -14,7 +14,11 @@ impl Checker {
         let source_info = self.effects.get(&source_name).cloned().ok_or_else(|| {
             Diagnostic::error_at(source.span, format!("undefined effect: {}", source.name))
         })?;
-        let args = self.convert_effect_ref_args(source, &mut vec![]);
+        let mut args = self.convert_effect_ref_args(source, &mut vec![]);
+        // The callback row stays the new effect's own.
+        if source_info.callback_row.is_some() {
+            args.pop();
+        }
         // A `neweffect` is one fixed instance. With a type variable in its
         // source every operation call would pick its own type for it, and
         // nothing would tie those to the type its handler was written for.
@@ -91,6 +95,7 @@ impl Checker {
             canonical.clone(),
             EffectDefInfo {
                 type_params: vec![],
+                callback_row: source_info.callback_row,
                 ops,
                 op_spans: source_info.op_spans,
                 source_module: self.current_module.clone(),
@@ -104,7 +109,12 @@ impl Checker {
     /// Phase 1: Register effect name and type params (stub with empty ops).
     /// Called first for ALL effects so that forward references between effects
     /// (e.g. Process referencing Actor) resolve during op signature processing.
-    pub(crate) fn register_effect_stub(&mut self, name: &str, effect_type_params: &[TypeParam]) {
+    pub(crate) fn register_effect_stub(
+        &mut self,
+        name: &str,
+        effect_type_params: &[TypeParam],
+        has_callback_row: bool,
+    ) {
         let mut type_param_ids = Vec::new();
         for _ in effect_type_params {
             let var = self.fresh_var();
@@ -114,6 +124,11 @@ impl Checker {
             };
             type_param_ids.push(id);
         }
+        let callback_row = has_callback_row.then(|| {
+            let id = self.next_var;
+            self.next_var += 1;
+            id
+        });
         let key = if let Some(module) = &self.current_module {
             format!("{}.{}", module, name)
         } else {
@@ -123,6 +138,7 @@ impl Checker {
             key,
             EffectDefInfo {
                 type_params: type_param_ids,
+                callback_row,
                 ops: vec![],
                 op_spans: std::collections::HashMap::new(),
                 source_module: self.current_module.clone(),
@@ -141,6 +157,7 @@ impl Checker {
         &mut self,
         name: &str,
         effect_type_params: &[TypeParam],
+        callback_row: Option<&(String, Span)>,
         operations: &[&ast::EffectOp],
     ) -> Result<(), Diagnostic> {
         let key = if let Some(module) = &self.current_module {
@@ -154,12 +171,16 @@ impl Checker {
             .get(&key)
             .map(|info| info.type_params.clone())
             .unwrap_or_default();
+        let callback_row_id = self.effects.get(&key).and_then(|info| info.callback_row);
 
-        let shared_params: Vec<(String, u32)> = effect_type_params
+        let mut shared_params: Vec<(String, u32)> = effect_type_params
             .iter()
             .zip(type_param_ids.iter())
             .map(|(tp, &id)| (tp.name.clone(), id))
             .collect();
+        if let (Some((row_name, _)), Some(id)) = (callback_row, callback_row_id) {
+            shared_params.push((row_name.clone(), id));
+        }
 
         let mut ops = Vec::new();
         let mut op_spans = std::collections::HashMap::new();
@@ -247,6 +268,16 @@ impl Checker {
                     constraints.push((resolved_trait, var_id, extra_types));
                 }
             }
+            self.check_op_rows(
+                name,
+                &op.name,
+                op.span,
+                callback_row.map(|(row, _)| row.as_str()),
+                callback_row_id,
+                &param_types,
+                &return_type,
+                &needs,
+            )?;
             op_spans.insert(op.name.clone(), op.span);
             ops.push(EffectOpSig {
                 name: op.name.clone(),
@@ -262,6 +293,67 @@ impl Checker {
         if let Some(info) = self.effects.get_mut(&key) {
             info.ops = ops;
             info.op_spans = op_spans;
+        }
+        Ok(())
+    }
+
+    /// An operation's row variables. A callback passed to an operation runs
+    /// where the operation is handled, so an open row in a callback's type
+    /// must be the effect's declared callback row (`effect Twice {..r}`),
+    /// which the handler's `with` passes on to its surroundings; it is not
+    /// performed where the operation is called, so it does not belong in the
+    /// operation's own `needs`.
+    #[allow(clippy::too_many_arguments)]
+    fn check_op_rows(
+        &self,
+        effect: &str,
+        op: &str,
+        span: Span,
+        callback_row: Option<&str>,
+        callback_row_id: Option<u32>,
+        params: &[(String, Type)],
+        return_type: &Type,
+        needs: &EffectRow,
+    ) -> Result<(), Diagnostic> {
+        let declared_row = callback_row.unwrap_or("r");
+        if let Some(id) = callback_row_id
+            && needs.tail_var_ids().contains(&id)
+        {
+            return Err(Diagnostic::error_at(
+                span,
+                format!(
+                    "operation `{op}` lists the callback row `..{declared_row}` in its `needs`. A \
+                     callback runs where `{op}` is handled, so the handler's `with` performs \
+                     what it does, not the call to `{op}`: remove `..{declared_row}` from the \
+                     `needs` of `{op}`"
+                ),
+            ));
+        }
+        let mut tails = Vec::new();
+        for (_, ty) in params {
+            crate::typechecker::infer::collect_row_tail_vars(ty, &mut tails);
+        }
+        crate::typechecker::infer::collect_row_tail_vars(return_type, &mut tails);
+        tails.extend(needs.tail_var_ids());
+        if tails.iter().any(|tail| Some(*tail) != callback_row_id) {
+            let fix = match callback_row {
+                Some(row) => format!(
+                    "use the effect's callback row `..{row}` for what its callbacks perform"
+                ),
+                None => format!(
+                    "declare the row on the effect (`effect {effect} {{..r}} {{ ... }}`), use \
+                     `..r` for what the callbacks perform, and leave it out of the operation's \
+                     `needs`"
+                ),
+            };
+            return Err(Diagnostic::error_at(
+                span,
+                format!(
+                    "operation `{op}` has an open effect row of its own. A callback passed to an \
+                     operation runs where the operation is handled, and the handler's `with` \
+                     performs what it does: {fix}"
+                ),
+            ));
         }
         Ok(())
     }
@@ -969,20 +1061,27 @@ impl Checker {
             .iter()
             .filter_map(|effect_ref| {
                 let name = self.resolved_effect_name(effect_ref.id, &effect_ref.name);
-                let info = self.effects.get(&name)?;
-                Some(EffectEntry {
-                    name,
-                    args: info
-                        .type_params
-                        .iter()
-                        .map(|param| {
-                            handler_type_mapping
-                                .get(param)
-                                .cloned()
-                                .unwrap_or(Type::Var(*param))
-                        })
-                        .collect(),
-                })
+                let info = self.effects.get(&name)?.clone();
+                let mut args: Vec<Type> = info
+                    .type_params
+                    .iter()
+                    .map(|param| {
+                        handler_type_mapping
+                            .get(param)
+                            .cloned()
+                            .unwrap_or(Type::Var(*param))
+                    })
+                    .collect();
+                // A handler serves the operations whatever their callbacks
+                // perform: what they do is passed on at each `with`.
+                if info.callback_row.is_some() {
+                    let tail = self.fresh_var();
+                    args.push(crate::typechecker::callback_row_arg(EffectRow {
+                        effects: vec![],
+                        tails: vec![tail],
+                    }));
+                }
+                Some(EffectEntry { name, args })
             })
             .collect();
         // The handled effects' type variables (`handler h for Fail a`) are
@@ -1040,10 +1139,19 @@ impl Checker {
         // its arms perform, which the `with` installing it provides.
         // E.g. `handler h for Log` -> `Handler Log`
         // E.g. `handler h for State Int needs {IO}` -> `Handler (State Int) needs {IO}`
+        // A handler serves the effect whatever its callbacks perform, so a
+        // `Handler` type does not carry the callback row (`Handler Twice`).
         let handler_effect_types: Vec<Type> = effect_names
             .iter()
             .map(|e| {
-                let type_args: Vec<Type> = self.convert_effect_ref_args(e, &mut vec![]);
+                let mut type_args: Vec<Type> = self.convert_effect_ref_args(e, &mut vec![]);
+                if type_args
+                    .last()
+                    .and_then(crate::typechecker::callback_row_of)
+                    .is_some()
+                {
+                    type_args.pop();
+                }
                 Type::Con(self.canonical_effect_name(&e.name), type_args)
             })
             .collect();

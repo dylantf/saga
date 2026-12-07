@@ -430,6 +430,63 @@ block do not satisfy each other's arm-body effects. If an inline arm body uses
 `Log`, that `Log` must be handled by an outer scope after desugaring, not by a
 sibling item later in the same surface block.
 
+### Callback Rows
+
+An operation may take a callback. The callback runs where the operation is
+handled: the handler's arm calls it, under the arm's own handlers, so what
+it performs is performed by the `with` handling the operation, and reaches
+the handlers around that `with`. A `with` between the operation and its
+handler is not involved. These are the semantics of OCaml 5 and Koka.
+
+An effect whose operations' callbacks may perform effects of the caller's
+declares the row they perform, once, on the effect:
+
+```saga
+effect Twice {..r} { fun twice : (Unit -> Int needs {..r}) -> Int }
+```
+
+The row is a parameter of the effect, shared by its operations like a type
+parameter (`EffectDefInfo::callback_row`), and an operation may not list it
+in its own `needs` (the call does not perform it) nor have an open row of its
+own (`check_op_rows`). Effects named in the callback's type next to the row
+(`Postgres` and `Rollback e` in saga_pgo's `transaction`) are not part of it:
+the arm provides them.
+
+In a row, the effect carries what its callbacks perform: `Twice {Ask}` is
+"`Twice`, whose callbacks perform `Ask`", and plain `Twice` is `Twice {}`.
+The row is the entry's last argument (`callback_row_arg`, a `Unit -> Unit`
+arrow under a constructor no program can name, so it is substituted,
+unified and generalised like any other row), and is shown in braces.
+
+- **Performing.** A perform of a callback operation charges `Twice {..ρ}`,
+  `ρ` the effect's callback row as instantiated in the enclosing body (one
+  per body, like the effect's type parameters; a lambda gets its own). Each
+  callback is checked against `..ρ` by inclusion (`ρ`'s open tails are the
+  call's call rows, `head_callback_rows`), and `ρ` is kept open while the
+  body's row holds it (`close_call_rows`), so the callbacks of all the
+  performs join: `Twice {Ask, Log}`.
+- **Declaring.** A function's declared row must name what its body's
+  callbacks perform (`check_callback_row_declared`): `needs {Twice}` for a
+  body whose callback asks is an error that suggests `Twice {Ask}`. A
+  wrapper forwards its caller's row: `fun wrap : (Unit -> a needs {..r}) ->
+  a needs {Twice {..r}}`.
+- **Handling.** A `with` handling `Twice {R}` removes the entry and performs
+  `R`. A declared handler's arms are checked for any row (it is rigid in the
+  arm, as an operation's row variables are), so the `with` installing it
+  charges `R`. An inline handler's arms are checked at the handled `R` (as an
+  effect's type parameters are pinned to the handled application) and charge
+  what they call: an arm may handle part of `R` around the callback, or not
+  call it at all. A `Handler Twice` type does not carry the row: a handler
+  serves any, and installing a handler value gives it a fresh one.
+- **Comparing.** The callback row is covariant: where the row holding the
+  effect may perform less (a coercion position), so may its callbacks
+  (`UnifyStep::CallbackRow`). Elsewhere it must be equal, like any nested row.
+- **Recursion.** A function whose callback calls the function itself would
+  need `Twice {Twice {...}}` without end, one handler per level; binding a
+  row to one that contains it is an error (`Substitution::bind_row`).
+
+`examples/64-callback-operations.saga` shows all of this in one program.
+
 ### Function Body Checking
 
 After inferring all clauses of a function body, the accumulated `EffectRow`
@@ -726,31 +783,24 @@ given into the head's declared layout, so partially applying
 `route : ... needs {Skip, ..e}` still calls `route` with `Skip` in its
 declared slot whatever the instantiation of `..e`.
 
-#### Effect-Operation Callbacks With Open Tails
+#### Effect-Operation Callbacks
 
-An effect operation may accept a callback whose row mixes handler-provided
-effects with an open tail:
+A callback passed to an effect operation runs with the frame its handler's
+arm calls it with: the arm's own handlers provide the effects named in the
+callback's type, and its callback row (`..r`) reaches the handlers around
+the operation's `with`, which the arm's frame holds (see "Callback Rows").
+Nothing of the perform site is kept.
 
-```saga
-fun transaction :
-  (Unit -> Result a e needs {Repo, Rollback e, ..r})
-  -> Result a e
-  needs {..r}
-```
-
-The handler invoking that callback supplies the named static frame (`Repo` and
-`Rollback e`). The original perform site supplies `..r`. The callback closure
-therefore retains the perform-site evidence, but does not use it directly:
-`append_tail/3` takes the entries for the named effects from the handler's
-call-time frame and every other entry from the captured frame. This lets a
-transaction-scoped `Repo` shadow the outer repository while effects in `..r`
-reach the handlers around the perform site, even when the handler arm itself
-runs under another handler of the same effect.
-Capturing the whole perform-site frame as the callback's active frame would
-incorrectly discard both nested handlers. A lambda argument applies the
-overlay at the top of its own body; any other callback value (a variable, a
-named function) is wrapped in a tagged closure that applies it and then calls
-the value.
+The exception is a callback run natively, by `spawn` under `beam_actor`:
+there is no arm, and the function runs in a new process with the frame of
+the place `spawn!` was performed, taken by the closure (`append_tail/3`: the
+named effects from the call-time frame, which has the native ones, the rest
+from the captured frame). For that frame to hold the handlers for what the
+callback performs, a function whose row names an effect with a non-empty
+callback row (`needs {Process {Stop}}`) forwards its caller's evidence like
+an open-row function (`util::has_open_effect_row_min`), and a caller holding
+one of those effects as a static entry forwards it
+(`EvidenceAbi::callback_effects`).
 
 #### What Saga Doesn't Use From Koka
 
@@ -1062,7 +1112,7 @@ is not CPS but calls code that is cannot pass one on, so it runs the result:
 | the body of a pure lambda or local function inside an arm, when it resumes (`fun s -> (resume s) s`; `lower_fun_body`) | its type is pure, so its caller is an ordinary call. Since `resume` is typed with what resuming performs (`docs/planning/resume-typing.md`), such a function is pure only when that is nothing, so nothing it runs suspends |
 | a `finally` cleanup | called by the runtime when the region ends |
 | `catch_panic`, and the thunk a spawned process runs (`run_process`) | native code calling a function value |
-| `saga_runtime:apply_n/2` on a tagged closure | a callback passed to an operation keeps its perform-site frame; an arm that sees its row as empty calls it as a pure function |
+| `saga_runtime:apply_n/2` on a tagged closure | a value whose open row is instantiated to the empty row (an inline arm for an operation whose callback row is empty calls the callback as a pure function); a callback `spawn` runs keeps its perform-site frame |
 
 A handler further out whose operation is driven by a `run` site runs there,
 in place: an outer arm that uses the value of its `resume` gets the value of
@@ -1075,17 +1125,19 @@ value of a `let` or in tail position, and anything else is an internal error
 
 #### Operations that carry a callback
 
-`lift_evidence` does not suspend an operation that is passed a tagged
-closure: it is performed where it stands, inside the extent of the `with`.
-Its handler's arm runs the callback and then resumes; by then an arm of the
-inner `with` may have resumed across the end of the callback, so the inner
-meta continuation has grown, and it would have to reach a continuation
-closure built when the operation was performed, through the outer arm's
-code, which was compiled without it. Everything the callback itself
-performs is lifted and bound as usual. An arm for such an operation that
-aborts throws through the inner `with` like any other abort. Which handler
-performs it is decided as for a suspension: the one the computation of the
-`with` currently runs under (`current_handler/4`, below).
+An operation that is passed a callback suspends to its handler like any
+other: the arm runs at its own `with`, calls the callback there with its own
+frame, and its `resume` runs the rest of the `with`'s computation, any
+`with` between the operation and the handler included. This needs nothing
+of its own: the callback's effects never involve the `with`s it was passed
+across (see "Callback Rows").
+
+Operations were once performed in place when given a callback, the arm
+running on top of the inner `with` so the callback could use the handlers
+there. An arm's `resume` then ended at that inner `with`: its code after
+`resume` was dropped, a second `resume` lost, and the value `resume`
+returned had the type of the inner `with`'s computation, not the arm's
+answer type, so a program that type-checked could crash.
 
 #### Operations of many arguments
 
@@ -1123,17 +1175,18 @@ the frame is the arm's lifted one, whose operation suspends again, to that
 binder: nothing else is needed.
 
 Not everything the resumed computation performs suspends to a meta
-continuation: an operation that carries a callback is performed in place,
-and a `run` site binds with `run`. Both find their handler through
+continuation: a `run` site binds with `run`, and finds its handler through
 `current_handler/4`: while code of the computation of the `with` `Ref`
 runs rerooted (`R` above; `K(V)` in a `resume_into`, and the frames `bind`
 runs, whose meta continuation ends in `{reroot, Ref, Frame, F}`), the
 process dictionary maps `Ref` to `Frame` (`rerooted/3`, `'$saga_reroots'`),
 and an operation of an entry lifted by `Ref` takes its handler from there.
 The binding covers only that extent, which a suspension leaves, and is
-restored after it; a later resumption sets it again. A spawned process
-starts with the bindings of the process that spawned it (`process_thunk`),
-and `saga_runtime:apply_n/2` binds with `run` like the other sites.
+restored after it; a later resumption sets it again. A handler taken from
+`Frame` for a suspension runs in that extent too (`lifted/6`), so a native
+one passes the binding on: a spawned process starts with the bindings of the
+process that spawned it (`process_thunk`). `saga_runtime:apply_n/2` binds
+with `run` like the other sites.
 
 A direct entry would be called where the operation is performed, from the
 frame the computation was captured with. A `with` whose arms contain such
@@ -1145,60 +1198,13 @@ installing `with` chooses the lifting at run time (`lift_for`). See
 
 #### Known gaps
 
-- An operation that carries a callback is performed in place: its handler
-  further out runs on top of the inner `with`. An arm for it that uses the
-  value of its `resume` sees the extent of the inner `with`, and one that
-  resumes twice around an abort of the inner `with` loses its second
-  resumption. A callback held inside other data is not recognised, and the
-  operation is lifted.
-
-  This is a **soundness hole**: the value `resume` returns has the type of
-  the inner `with`'s computation, not the arm's answer type, so a program
-  that type-checks can crash. Only a `with` that is not fused (an arm uses
-  the value of its `resume`, aborts, or has `finally`) between the operation
-  and its handler, with an effectful callback, triggers it:
-
-  ```saga
-  effect Twice { fun twice : (Unit -> Int needs {..r}) -> Int needs {..r} }
-  effect Ask { fun ask : Unit -> Int }
-
-  handler describe for Twice {
-    twice f = {
-      let s = resume (f ())      # typed String, gets the inner with's Int
-      "got " <> s
-    }
-  }
-
-  fun body : Unit -> String needs {Twice}
-  body () = {
-    let v = (twice! (fun () -> ask! ()) + 1) with { ask () = { let r = resume 5; r } }
-    show (v + 100)
-  }
-
-  main () = dbg (body () with describe)   # runtime error: bad argument
-  ```
-
-  It is a scoped operation: the types say the callback's `..r` is handled
-  where the operation is performed (here by the inner `with`), while the
-  outer arm's `resume` must run outside that `with`. Both cannot hold without
-  weaving each inner handler through the callback, which changes the
-  callback's type and which Saga's types do not express. Re-installing the
-  inner handlers around the callback is not a fix either: an inner handler's
-  `resume` would then return the outer arm's result, the same confusion the
-  other way round. The options considered:
-
-  1. Allow only tail `resume` (or none) in an arm for an operation that
-     takes an effectful callback. In-place performance is then sound. Judged
-     an unnecessary limitation.
-  2. Give callbacks the semantics of OCaml and Koka: what a callback performs
-     goes to the handlers around the operation's handler, not to the `with`s
-     between the operation and its handler. The typechecker must then stop
-     such a `with` from discharging effects that arrive through an
-     operation's callback row (rows would track where an effect came from);
-     the runtime gets simpler (callback operations suspend like the others,
-     and the callback uses the evidence it is called with). Code relying on
-     an inner `with` handling a callback's effects stops type-checking;
-     whether any exists in the user projects has not been checked.
+- A callback `spawn` runs uses the frame of the place `spawn!` was performed
+  (see "Effect-Operation Callbacks"), not the frame around the `beam_actor`
+  `with` the types send its callback row to. The two differ only if a `with`
+  between `spawn!` and `beam_actor` handles an effect the callback also
+  performs: the types say the handler outside `beam_actor` serves it, the
+  runtime uses the inner one. `beam_actor` is normally installed in `main`,
+  with nothing in between.
 
 #### Cost
 
@@ -1351,7 +1357,7 @@ nested `with` semantics; the native interop happens inside the handler body.
 - `codegen/normalize.rs`, `codegen/lower/anf.rs` -- value-normal form, and where it is applied and asserted.
 - `codegen/lower/exprs/` -- `lower_tail` (`return_k.rs`), `lower_block` (`blocks.rs`), `lower_expr` (`dispatch.rs`), `lower_handle_binding`, `is_handler_value`.
 - `codegen/lower/init.rs` -- registers local/imported `FunInfo` entries carrying `CallableAbi` plus non-ABI HOF parameter metadata.
-- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `install_handler/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
+- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` (for a callback `spawn` runs) for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `install_handler/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
 
 ### Optimization Opportunities
 

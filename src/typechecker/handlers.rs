@@ -60,14 +60,22 @@ impl Checker {
                 (Some(named), None) => named.clone(),
                 (None, Some(declared)) => declared.clone(),
                 (None, None) => {
-                    let arity = self
+                    let (arity, has_callback_row) = self
                         .effects
                         .get(family)
-                        .map(|info| info.type_params.len())
-                        .unwrap_or(0);
+                        .map(|info| (info.type_params.len(), info.callback_row.is_some()))
+                        .unwrap_or((0, false));
+                    let mut args: Vec<Type> = (0..arity).map(|_| self.fresh_var()).collect();
+                    if has_callback_row {
+                        let tail = self.fresh_var();
+                        args.push(super::callback_row_arg(EffectRow {
+                            effects: vec![],
+                            tails: vec![tail],
+                        }));
+                    }
                     EffectEntry {
                         name: family.clone(),
-                        args: (0..arity).map(|_| self.fresh_var()).collect(),
+                        args,
                     }
                 }
             };
@@ -221,8 +229,8 @@ impl Checker {
                  for `{family}` receives every `{family}` operation performed inside it, \
                  whatever its type argument; to keep two instances apart, declare one of them \
                  with `neweffect`",
-                self.prettify_effect_entry(handler),
-                self.prettify_effect_entry(performed),
+                self.prettify_effect_entry(&without_callback_row(handler)),
+                self.prettify_effect_entry(&without_callback_row(performed)),
             ),
         )
     }
@@ -240,7 +248,7 @@ impl Checker {
     }
 
     /// The effects named by a `Handler (...)` type, as row entries.
-    fn handler_type_entries(&mut self, ty: &Type) -> Vec<EffectEntry> {
+    pub(crate) fn handler_type_entries(&mut self, ty: &Type) -> Vec<EffectEntry> {
         let resolved = self.sub.apply(ty);
         let Type::Con(name, args) = resolved else {
             return vec![];
@@ -248,15 +256,31 @@ impl Checker {
         if name != super::canonicalize_type_name("Handler") {
             return vec![];
         }
-        args.iter()
-            .filter_map(|arg| match self.sub.apply(arg) {
-                Type::Con(effect_name, effect_args) => Some(EffectEntry {
-                    name: self.normalize_handler_effect_name(effect_name),
-                    args: effect_args,
-                }),
-                _ => None,
-            })
-            .collect()
+        let mut entries = Vec::new();
+        for arg in &args {
+            let Type::Con(effect_name, mut effect_args) = self.sub.apply(arg) else {
+                continue;
+            };
+            let name = self.normalize_handler_effect_name(effect_name);
+            // A handler serves its effect whatever the callbacks perform:
+            // `Handler Twice` handles `Twice {..r}` for the row at the `with`.
+            if self
+                .effects
+                .get(&name)
+                .is_some_and(|info| info.callback_row.is_some())
+            {
+                let tail = self.fresh_var();
+                effect_args.push(super::callback_row_arg(EffectRow {
+                    effects: vec![],
+                    tails: vec![tail],
+                }));
+            }
+            entries.push(EffectEntry {
+                name,
+                args: effect_args,
+            });
+        }
+        entries
     }
 
     /// Infer the type of a `with` expression: `expr with handler`
@@ -484,6 +508,10 @@ impl Checker {
             ast::Handler::Inline { .. } => Vec::new(),
         };
         let inner_effs = self.normalize_row_at(&raw_inner_effs, expr.span)?;
+        // The handled computation is complete: what its performs' callbacks
+        // left open can take nothing more.
+        self.close_callback_rows(&inner_effs, Some(&expr_ty), expr.span)?;
+        let inner_effs = self.sub.apply_effect_row(&inner_effs);
         let outer_effect_cache = self.effect_meta.type_param_cache.clone();
         let handled_entries = self.resolve_handled_effect_entries(
             &handled_families,
@@ -498,6 +526,18 @@ impl Checker {
         // Remaining effects: inner minus handled. Open tails stay: a handler
         // cannot discharge effects it cannot name.
         let remaining_effs = inner_effs.subtract_entries(&handled_entries);
+        // What the callbacks of the handled operations perform (`Ask` for
+        // `Twice {Ask}`): an arm calls them where it runs, outside this
+        // `with`, so this `with` performs it. A declared handler's arms are
+        // written for any row, so that is charged here; an inline handler's
+        // arms are checked at this row and charge what they call.
+        let mut callback_effs = EffectRow::empty();
+        for entry in &handled_entries {
+            if let Some(row) = super::entry_callback_row(entry) {
+                let row = self.sub.apply_effect_row(row);
+                callback_effs = self.merge_rows(&callback_effs, &row, expr.span)?;
+            }
+        }
 
         let with_span = expr.span;
         match handler {
@@ -602,6 +642,7 @@ impl Checker {
                         let final_effs =
                             self.merge_rows(&remaining_effs, &fresh_needs, with_span)?;
                         self.emit_effects(&final_effs, with_span)?;
+                        self.emit_effects(&callback_effs, with_span)?;
                         for alternative in &handler_info.alternatives {
                             self.check_alternative_handler(
                                 &named.name,
@@ -633,6 +674,7 @@ impl Checker {
                             .unwrap_or_else(|| handler_info.needs_effects.clone());
                         let final_effs = self.merge_rows(&remaining_effs, &needs, with_span)?;
                         self.emit_effects(&final_effs, with_span)?;
+                        self.emit_effects(&callback_effs, with_span)?;
                         if handler_info.return_type.is_none()
                             && !handler_info.effects.is_empty()
                             && !handled_entries
@@ -655,6 +697,7 @@ impl Checker {
                         None => remaining_effs,
                     };
                     self.emit_effects(&final_effs, with_span)?;
+                    self.emit_effects(&callback_effs, with_span)?;
                     Ok(expr_ty)
                 }
             }
@@ -755,6 +798,9 @@ impl Checker {
                         }
                         Self::collect_rigid_row_vars(&sig.return_type, &[], &mut arm_rigid_rows);
                         Self::collect_rigid_row_vars_in_row(&sig.needs, &[], &mut arm_rigid_rows);
+                        // The effect's callback row is one of its own
+                        // parameters: the handled application says what it is.
+                        arm_rigid_rows.retain(|id, _| !own_params.contains(id));
                         self.rigid_row_vars
                             .extend(arm_rigid_rows.iter().map(|(id, info)| (*id, info.clone())));
                     }
@@ -785,6 +831,21 @@ impl Checker {
                                     .and_then(|m| m.get(param_id))
                                     .cloned()
                                     .unwrap_or(Type::Var(*param_id));
+                                self.unify_at(&var, arg, arm.span)?;
+                            }
+                            if let Some(row_id) = effect_info.callback_row
+                                && let Some(arg) = entry.args.last()
+                                && let Some(tail) = self
+                                    .effect_meta
+                                    .type_param_cache
+                                    .get(&sig.effect_name)
+                                    .and_then(|m| m.get(&row_id))
+                                    .cloned()
+                            {
+                                let var = super::callback_row_arg(EffectRow {
+                                    effects: vec![],
+                                    tails: vec![tail],
+                                });
                                 self.unify_at(&var, arg, arm.span)?;
                             }
                         }
@@ -907,6 +968,8 @@ impl Checker {
                 self.close_slack(with_node_id, vars_before, with_span)?;
 
                 // Emit remaining effects from the inner expression
+                // What the callbacks perform is performed by the arms that
+                // call them, above: an inline arm knows the row it handles.
                 self.emit_effects(&remaining_effs, with_span)?;
 
                 // Unused handler warning
@@ -1174,4 +1237,14 @@ impl Checker {
         }
         Ok(())
     }
+}
+
+/// An effect entry without its callback row (`Twice {Ask}` as `Twice`), for
+/// messages about its type arguments: a handler takes any callback row.
+fn without_callback_row(entry: &EffectEntry) -> EffectEntry {
+    let mut entry = entry.clone();
+    if super::entry_callback_row(&entry).is_some() {
+        entry.args.pop();
+    }
+    entry
 }

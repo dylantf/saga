@@ -10,8 +10,11 @@ import Std.Base (Show, Debug, Ord, Semigroup, Enum)
 pub type Pid msg = Pid Int deriving (Eq, Debug)
 
 #@ Type variable `msg` is free per call site, inferred from the pid / spawned function.
-pub effect Process {
-  fun spawn : (f: Unit -> Unit needs {Actor msg, ..e}) -> Pid msg needs {..e}
+#@ The spawned function runs under the handler of `Process`, which gives it
+#@ the actor effects; what else it performs (`..e`) is performed around that
+#@ handler's `with`.
+pub effect Process {..e} {
+  fun spawn : (f: Unit -> Unit needs {Actor msg, Process {..e}, Monitor, Link, Timer, ..e}) -> Pid msg
   fun send : (pid: Pid msg) -> (msg: msg) -> Unit
   fun exit : (pid: Pid msg) -> ExitReason -> Unit
 }

@@ -108,13 +108,14 @@ impl<'a> Lowerer<'a> {
                         }
                     }
                 }
-                // The callback is shaped by its own type. The language rule
-                // applied here: a callback with an open row tail runs with
-                // the handler's call-time frame for its named effects and
-                // the perform-site frame for the tail. A callback run in a
-                // native context (`spawn`) likewise keeps the perform-site
-                // frame for everything that context does not provide.
-                if (has_open_row || uses_native_callback_context)
+                // The callback is shaped by its own type, and runs with the
+                // frame its handler's arm calls it with: its named effects
+                // are the arm's, and its open row reaches the handlers around
+                // the operation's `with`, which the arm runs under. A
+                // callback run in a native context (`spawn`) has no arm to
+                // call it: it keeps the perform-site frame for everything
+                // that context does not provide.
+                if uses_native_callback_context
                     && let Some(frame) = self.current_evidence.clone()
                 {
                     let named_effects = absorbed_effects.cloned().unwrap_or_default();
@@ -291,11 +292,10 @@ impl<'a> Lowerer<'a> {
     ///
     /// `handler_canonical` identifies which handler is providing this op,
     /// used to dispatch handler-specific lowerings (e.g. beam_ref vs ets_ref).
-    /// Tagged closures: wrap a callback value passed to an effect operation
-    /// so that it runs with the perform-site frame `captured`, except that
+    /// Tagged closures: wrap a callback value run natively (`spawn`'s) so
+    /// that it runs with the perform-site frame `captured`, except that
     /// `named_effects` (those its parameter type names) come from the frame
-    /// it is called with. See
-    /// "Effect-Operation Callbacks With Open Tails" in
+    /// it is called with. See "Effect-Operation Callbacks" in
     /// `docs/effect-implementation.md`. A value that is not of effectful
     /// function type needs no evidence and is returned as is.
     fn overlay_callback_value(

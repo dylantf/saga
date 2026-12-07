@@ -44,6 +44,10 @@ pub struct RecordInfo {
 pub struct EffectDefInfo {
     /// Fresh var IDs for the effect's type parameters (empty for non-parameterized effects)
     pub type_params: Vec<u32>,
+    /// The row variable of the operations' callbacks (`r` in
+    /// `effect Twice {..r}`). An entry for the effect then carries the row
+    /// as its last argument (`callback_row_arg`).
+    pub callback_row: Option<u32>,
     pub ops: Vec<EffectOpSig>,
     /// op_name -> span of the op declaration in the effect block (for LSP go-to-def)
     pub op_spans: HashMap<String, Span>,
@@ -365,6 +369,12 @@ pub struct Checker {
     /// the row they share; what is left of the row when the call has been
     /// checked is closed (see `infer_app_chain_with_expected`).
     pub(crate) call_rows: HashSet<u32>,
+    /// The open tails of the callback row of the operation just inferred as
+    /// the head of a call (`Twice {..r}` for `twice!`). The callback row is
+    /// shared by the performs of the effect in one function, so they are
+    /// taken by the call as its own call rows (`call_rows`): each callback
+    /// adds what it performs, and the rows join.
+    pub(crate) head_callback_rows: Vec<u32>,
     /// Diagnostics collected during block inference (for multi-error reporting).
     pub(crate) collected_diagnostics: Vec<Diagnostic>,
     /// Whether `check_program_inner` got as far as registering every

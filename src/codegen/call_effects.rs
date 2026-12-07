@@ -50,6 +50,16 @@ impl CallEffectInfo {
     /// CPS/evidence call. The caller must supply evidence and a return
     /// continuation according to `kind`.
     fn cps(kind: CallEffectKind, user_arity: usize) -> Self {
+        Self::cps_with_callbacks(kind, user_arity, Vec::new())
+    }
+
+    /// [`Self::cps`] for a callee whose row names callback effects (see
+    /// `EvidenceAbi::callback_effects`).
+    fn cps_with_callbacks(
+        kind: CallEffectKind,
+        user_arity: usize,
+        callback_effects: Vec<String>,
+    ) -> Self {
         if matches!(&kind, CallEffectKind::StaticOps { ops } if ops.is_empty()) {
             return Self::Direct;
         }
@@ -57,6 +67,7 @@ impl CallEffectInfo {
             CallEffectKind::StaticOps { ops } => EvidenceAbi::closed(unique_effects(ops)),
             CallEffectKind::RowForwarded { static_ops } => {
                 EvidenceAbi::new(unique_effects(static_ops), true)
+                    .with_callback_effects(callback_effects)
             }
         };
         let info = Self::Cps(CallableAbi::cps(user_arity, evidence));
@@ -990,8 +1001,14 @@ impl<'a> Populator<'a> {
         } else {
             CallEffectKind::StaticOps { ops }
         };
+        let callback_effects = sig
+            .abi
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.callback_effects().to_vec())
+            .unwrap_or_default();
 
-        CallEffectInfo::cps(kind, user_arity)
+        CallEffectInfo::cps_with_callbacks(kind, user_arity, callback_effects)
     }
 
     /// Whether `name` is a local function (`let f x = ...`) in scope here.

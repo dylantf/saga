@@ -171,6 +171,8 @@ pub struct HeaderTraitMethod {
 pub struct HeaderEffectDecl {
     pub public: bool,
     pub type_params: Vec<HeaderTypeParam>,
+    /// Whether the effect declares a callback row (`effect Twice {..r}`).
+    pub callback_row: bool,
     pub operations: Vec<HeaderEffectOp>,
 }
 
@@ -196,6 +198,8 @@ pub struct HeaderHandlerDecl {
 pub struct HeaderEffectRef {
     pub name: String,
     pub type_args: Vec<HeaderTypeExpr>,
+    /// `{Ask, ..r}` in `Twice {Ask, ..r}`: named effects and row variables.
+    pub callback_row: Option<(Vec<HeaderEffectRef>, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,6 +427,7 @@ impl ModuleHeader {
                     public,
                     name,
                     type_params,
+                    callback_row,
                     operations,
                     ..
                 } => {
@@ -431,6 +436,7 @@ impl ModuleHeader {
                         HeaderEffectDecl {
                             public: *public,
                             type_params: header_type_params(type_params),
+                            callback_row: callback_row.is_some(),
                             operations: operations
                                 .iter()
                                 .map(|op| HeaderEffectOp {
@@ -466,6 +472,7 @@ impl ModuleHeader {
                         HeaderEffectDecl {
                             public: *public,
                             type_params: Vec::new(),
+                            callback_row: false,
                             operations: Vec::new(),
                         },
                     );
@@ -570,6 +577,12 @@ fn header_effect_ref(effect: &crate::ast::EffectRef) -> HeaderEffectRef {
     HeaderEffectRef {
         name: effect.name.clone(),
         type_args: effect.type_args.iter().map(header_type_expr).collect(),
+        callback_row: effect.callback_row.as_ref().map(|row| {
+            (
+                row.effects.iter().map(header_effect_ref).collect(),
+                row_var_names(&row.row_vars),
+            )
+        }),
     }
 }
 

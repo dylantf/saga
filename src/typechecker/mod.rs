@@ -32,6 +32,8 @@ pub use result::{
 pub use state::*;
 
 #[cfg(test)]
+mod callback_row_tests;
+#[cfg(test)]
 mod effect_family_impl_tests;
 #[cfg(test)]
 mod effect_family_tests;
@@ -119,6 +121,7 @@ impl Checker {
             row_mode: unify::RowMode::Lenient,
             slack_rows: HashMap::new(),
             call_rows: HashSet::new(),
+            head_callback_rows: Vec::new(),
             collected_diagnostics: Vec::new(),
             declarations_registered: false,
             pending_warnings: Vec::new(),
@@ -703,11 +706,21 @@ impl Checker {
         let Some(cache) = self.effect_meta.type_param_cache.get(effect_name) else {
             return vec![];
         };
-        info.type_params
+        let mut args: Vec<Type> = info
+            .type_params
             .iter()
             .filter_map(|param_id| cache.get(param_id))
             .map(|ty| self.sub.apply(ty))
-            .collect()
+            .collect();
+        if let Some(row) = info.callback_row
+            && let Some(tail) = cache.get(&row)
+        {
+            args.push(callback_row_arg(self.sub.apply_effect_row(&EffectRow {
+                effects: vec![],
+                tails: vec![tail.clone()],
+            })));
+        }
+        args
     }
 
     pub(crate) fn prettify_effect_entry(&self, entry: &EffectEntry) -> String {

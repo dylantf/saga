@@ -10,7 +10,7 @@ use crate::token::Span;
 pub(crate) type ShadowedHandlers = Vec<(String, Option<super::HandlerInfo>)>;
 
 /// The row variables (open tails of effect rows) anywhere in `ty`.
-fn collect_row_tail_vars(ty: &Type, out: &mut Vec<u32>) {
+pub(crate) fn collect_row_tail_vars(ty: &Type, out: &mut Vec<u32>) {
     match ty {
         Type::Fun(param, ret, row) => {
             for id in row.tail_var_ids() {
@@ -512,6 +512,9 @@ impl Checker {
                 let mut performs = op_sig.needs.clone();
                 if let Some(effect_name) = &effect_name {
                     let effect_args = self.current_effect_args(effect_name);
+                    if let Some(row) = effect_args.last().and_then(super::callback_row_of) {
+                        self.head_callback_rows = row.tail_var_ids();
+                    }
                     self.lsp.effect_at_node.insert(
                         node_id,
                         super::EffectEntry {
@@ -849,10 +852,31 @@ impl Checker {
         Ok(())
     }
 
+    /// The effect instantiations a lambda's body starts with: the enclosing
+    /// body's, except the callback rows. A perform inside the lambda passes
+    /// callbacks of its own, which the lambda's type carries; when the
+    /// lambda is itself such a callback, sharing the row would make it
+    /// contain itself.
+    fn lambda_effect_cache(
+        &self,
+        cache: &std::collections::HashMap<String, std::collections::HashMap<u32, Type>>,
+    ) -> std::collections::HashMap<String, std::collections::HashMap<u32, Type>> {
+        cache
+            .iter()
+            .map(|(effect, mapping)| {
+                let mut mapping = mapping.clone();
+                if let Some(row) = self.effects.get(effect).and_then(|info| info.callback_row) {
+                    mapping.remove(&row);
+                }
+                (effect.clone(), mapping)
+            })
+            .collect()
+    }
+
     fn infer_lambda(&mut self, params: &[Pat], body: &Expr) -> Result<Type, Diagnostic> {
         let saved_env = self.env.clone();
         let saved_cache = self.effect_meta.type_param_cache.clone();
-        self.effect_meta.type_param_cache = saved_cache.clone();
+        self.effect_meta.type_param_cache = self.lambda_effect_cache(&saved_cache);
 
         let mut param_types = Vec::new();
         for pat in params {
@@ -897,7 +921,7 @@ impl Checker {
         let expected_body_ty = current;
         let saved_env = self.env.clone();
         let saved_cache = self.effect_meta.type_param_cache.clone();
-        self.effect_meta.type_param_cache = saved_cache.clone();
+        self.effect_meta.type_param_cache = self.lambda_effect_cache(&saved_cache);
 
         for (pat, param_ty) in params.iter().zip(param_types.iter()) {
             self.bind_pattern(pat, param_ty)?;
@@ -938,8 +962,10 @@ impl Checker {
         // scheme was instantiated with (see `emit_applied_arrow_effects`).
         let head_vars_start = self.next_var;
         self.call_head = Some((head.id, args.len()));
+        self.head_callback_rows.clear();
         let head_result = self.infer_expr(head);
         self.call_head = None;
+        let head_callback_rows = std::mem::take(&mut self.head_callback_rows);
         let head_ty = head_result?;
         let head_vars = head_vars_start..self.next_var;
         // The callee's row variables take what its arguments perform by
@@ -950,6 +976,7 @@ impl Checker {
         let mut own_rows = Vec::new();
         collect_row_tail_vars(&self.sub.apply(&head_ty), &mut own_rows);
         own_rows.retain(|id| head_vars.contains(id));
+        own_rows.extend(head_callback_rows);
         self.call_rows.extend(own_rows.iter().copied());
         let result = self.infer_app_spine(
             expr,
@@ -994,12 +1021,60 @@ impl Checker {
         }
         let mut held = Vec::new();
         super::collect_free_vars(&self.sub.apply(ty), &mut held);
+        // The callback rows of the effects performed so far (`Twice {..r}`)
+        // stay open: a later perform of the effect in the same function adds
+        // its callback's effects to the row.
+        for entry in &self.sub.apply_effect_row(&self.effect_row).effects {
+            if let Some(row) = entry.args.last().and_then(super::callback_row_of) {
+                held.extend(row.tail_var_ids());
+            }
+        }
         let env_vars = self.env.free_vars(&self.sub);
         for id in open {
             if !held.contains(&id) && !env_vars.contains(&id) {
                 self.bind_row_checked(id, EffectRow::empty())
                     .map_err(|e| e.with_span(span))?;
             }
+        }
+        Ok(())
+    }
+
+    /// Close what is left open of the callback rows in `row` (`Twice {Ask,
+    /// ..t}`) once nothing more can be added to them: the performs that
+    /// share them have all been checked. A row variable of a signature, or
+    /// one the environment or `ty` still holds, is left alone.
+    pub(crate) fn close_callback_rows(
+        &mut self,
+        row: &EffectRow,
+        ty: Option<&Type>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let row = self.sub.apply_effect_row(row);
+        let mut tails = Vec::new();
+        for entry in &row.effects {
+            if let Some(callbacks) = super::entry_callback_row(entry) {
+                tails.extend(callbacks.tail_var_ids());
+            }
+        }
+        if tails.is_empty() {
+            return Ok(());
+        }
+        let mut held = Vec::new();
+        if let Some(ty) = ty {
+            super::collect_free_vars(&self.sub.apply(ty), &mut held);
+        }
+        let env_vars = self.env.free_vars(&self.sub);
+        for id in tails {
+            if held.contains(&id)
+                || env_vars.contains(&id)
+                || self.is_rigid_tail(id)
+                || self.slack_rows.contains_key(&id)
+                || self.sub.row_map.contains_key(&id)
+            {
+                continue;
+            }
+            self.bind_row_checked(id, EffectRow::empty())
+                .map_err(|e| e.with_span(span))?;
         }
         Ok(())
     }
@@ -1797,24 +1872,25 @@ impl Checker {
             if effects.is_empty() {
                 return None;
             }
+            // The callback rows the entries get are chosen at each `with`.
+            let effect_entries = self.handler_type_entries(&resolved);
+            let forall: Vec<u32> = effect_entries
+                .iter()
+                .filter_map(super::entry_callback_row)
+                .flat_map(|row| row.tail_var_ids())
+                .collect();
             Some(super::HandlerInfo {
                 resume_row: None,
                 resume_row_closed: false,
                 uniform: true,
                 alternatives: vec![],
                 effects,
-                effect_entries: args
-                    .iter()
-                    .filter_map(|arg| match self.sub.apply(arg) {
-                        Type::Con(name, args) => Some(super::EffectEntry { name, args }),
-                        _ => None,
-                    })
-                    .collect(),
+                effect_entries,
                 return_type: None,
                 needs_effects: super::handler_needs_of(args)
                     .map(|row| self.sub.apply_effect_row(row))
                     .unwrap_or_else(super::EffectRow::empty),
-                forall: vec![],
+                forall,
                 arm_spans: std::collections::HashMap::new(),
                 where_constraints: std::collections::HashMap::new(),
                 source_module: self.current_module.clone(),
