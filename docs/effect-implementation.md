@@ -791,16 +791,18 @@ callback's type, and its callback row (`..r`) reaches the handlers around
 the operation's `with`, which the arm's frame holds (see "Callback Rows").
 Nothing of the perform site is kept.
 
-The exception is a callback run natively, by `spawn` under `beam_actor`:
-there is no arm, and the function runs in a new process with the frame of
-the place `spawn!` was performed, taken by the closure (`append_tail/3`: the
-named effects from the call-time frame, which has the native ones, the rest
-from the captured frame). For that frame to hold the handlers for what the
-callback performs, a function whose row names an effect with a non-empty
-callback row (`needs {Process {Stop}}`) forwards its caller's evidence like
-an open-row function (`util::has_open_effect_row_min`), and a caller holding
-one of those effects as a static entry forwards it
-(`EvidenceAbi::callback_effects`).
+A callback run natively, by `spawn` under `beam_actor`, has no arm: the
+function runs in a new process. It is called with the frame `beam_actor`'s
+entry was built with, which is the frame outside the `with` that installed
+it, plus entries for what `beam_actor` provides natively
+(`native_callback_evidence`). So its callback row reaches the handlers
+around that `with`, as for any other operation. `Process` itself has no
+entry there (`spawn`'s entry cannot hold itself), so the callback also
+captures the frame where `spawn!` is performed, and `fill_named/3` takes
+from it the effects the callback's type names that the call-time frame
+lacks. Inside a spawned function, `Process` operations are native calls,
+and a function they spawn gets the frame the spawned function was called
+with (`native_callback_host`), not one with a `with` of its own on top.
 
 #### What Saga Doesn't Use From Koka
 
@@ -1112,7 +1114,7 @@ is not CPS but calls code that is cannot pass one on, so it runs the result:
 | the body of a pure lambda or local function inside an arm, when it resumes (`fun s -> (resume s) s`; `lower_fun_body`) | its type is pure, so its caller is an ordinary call. Since `resume` is typed with what resuming performs (`docs/planning/resume-typing.md`), such a function is pure only when that is nothing, so nothing it runs suspends |
 | a `finally` cleanup | called by the runtime when the region ends |
 | `catch_panic`, and the thunk a spawned process runs (`run_process`) | native code calling a function value |
-| `saga_runtime:apply_n/2` on a tagged closure | a value whose open row is instantiated to the empty row (an inline arm for an operation whose callback row is empty calls the callback as a pure function); a callback `spawn` runs keeps its perform-site frame |
+| `saga_runtime:apply_n/2` on a tagged closure | a value whose open row is instantiated to the empty row (an inline arm for an operation whose callback row is empty calls the callback as a pure function) |
 
 A handler further out whose operation is driven by a `run` site runs there,
 in place: an outer arm that uses the value of its `resume` gets the value of
@@ -1195,16 +1197,6 @@ its arms are lowered (`arm_reroots`). The arms of a handler value are
 lowered where it is built; such a value is `{reroot, Fun}`, and the
 installing `with` chooses the lifting at run time (`lift_for`). See
 `docs/planning/escaping-resumptions.md`.
-
-#### Known gaps
-
-- A callback `spawn` runs uses the frame of the place `spawn!` was performed
-  (see "Effect-Operation Callbacks"), not the frame around the `beam_actor`
-  `with` the types send its callback row to. The two differ only if a `with`
-  between `spawn!` and `beam_actor` handles an effect the callback also
-  performs: the types say the handler outside `beam_actor` serves it, the
-  runtime uses the inner one. `beam_actor` is normally installed in `main`,
-  with nothing in between.
 
 #### Cost
 
@@ -1357,7 +1349,7 @@ nested `with` semantics; the native interop happens inside the handler body.
 - `codegen/normalize.rs`, `codegen/lower/anf.rs` -- value-normal form, and where it is applied and asserted.
 - `codegen/lower/exprs/` -- `lower_tail` (`return_k.rs`), `lower_block` (`blocks.rs`), `lower_expr` (`dispatch.rs`), `lower_handle_binding`, `is_handler_value`.
 - `codegen/lower/init.rs` -- registers local/imported `FunInfo` entries carrying `CallableAbi` plus non-ABI HOF parameter metadata.
-- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `append_tail/3` (for a callback `spawn` runs) for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `install_handler/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
+- `stdlib/evidence.bridge.erl` -- runtime helpers `find_evidence/2`, `insert_canonical/2`, `insert_static/3`, `select_evidence/2`, `reframe_evidence/3`, and `fill_named/3` (for a callback `spawn` runs) for the operations that don't inline cleanly. `lift_evidence/2`, `lift_all_evidence/2`, `lift_for/3`, `install_handler/3`, `bind/2`, `mbind/3`, `reroot/4`, `resume_into/4`, `abort/3`, `fin_resume/4`, `run/1`, `process_thunk/1` and `apply_op/2` for the continuation of a `with`, its aborts and `finally` regions.
 
 ### Optimization Opportunities
 

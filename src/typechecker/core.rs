@@ -318,7 +318,11 @@ pub const CALLBACK_ROW_CON: &str = "{callbacks}";
 pub fn callback_row_arg(row: EffectRow) -> Type {
     Type::Con(
         CALLBACK_ROW_CON.into(),
-        vec![Type::Fun(Box::new(Type::unit()), Box::new(Type::unit()), row)],
+        vec![Type::Fun(
+            Box::new(Type::unit()),
+            Box::new(Type::unit()),
+            row,
+        )],
     )
 }
 

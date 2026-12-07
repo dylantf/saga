@@ -1,9 +1,10 @@
 # Work order: operations that take a callback
 
-Status: implemented in the compiler (2026-12-07, branch `callback-rows`):
-option (b) below, "the callback runs where the operation is handled", with
-the design decisions recorded under "Decisions". What is left is under
-"Remaining". The design as built is described in
+Status: done. Option (b) below, "the callback runs where the operation is
+handled", with the design decisions recorded under "Decisions", landed on
+2026-12-07 (PR #103); the `spawn` frame gap followed on branch
+`spawn-callback-frame`. "Remaining" records what was done outside the
+compiler. The design as built is described in
 `docs/effect-implementation.md` ("Callback Rows", "Effect-Operation
 Callbacks", "Operations that carry a callback").
 
@@ -249,43 +250,34 @@ outer `Ask` handler's value.
 
 ## Remaining
 
-- **User projects** (edits verified on temp copies only; check and
-  compile-only builds pass, no databases touched):
-  - saga_pgo `lib/SagaPgo.saga`: `pub effect Transaction {..r} { ... }`, drop
-    `needs {..r}` from the `transaction` operation, and the wrapper's
-    `needs {Transaction, ..r}` becomes `needs {Transaction {..r}}`.
-  - kraken `lib/Query.saga`: `pub effect Repo {..r} { ... }`, the
-    `transaction` operation's callback `needs {Repo, Rollback e, ..r}`
-    without its own `needs {..r}`, and the wrapper `transaction`'s
-    `needs {Repo, ..r}` becomes `needs {Repo {..r}}`.
-  - saga_http `lib/Http.saga`: `serve` and `serve_streaming` (and the two
-    other functions with the same row) `needs {Process {Server}, ...}`.
-  - sesh-importer and edda: no change (edda's three errors predate this).
-- **Website** (saga-website): done on 2026-12-07, uncommitted there. The
-  changes:
-  - a new "Operations That Take Callbacks" section in advanced effects;
-  - notes in concurrency, refs and handler patterns;
-  - regenerated stdlib pages and `llms-full.txt`.
+Nothing. Done after the compiler change (2026-12-07):
 
-  Still to do: `npm run sync-ecosystem` once saga_pgo has the new signature,
-  for its reference page.
+- **User projects**, committed and pushed:
+  - saga_pgo: `pub effect Transaction {..r}`, the wrapper
+    `needs {Transaction {..r}}`.
+  - kraken: `pub effect Repo {..r}`, the `transaction` callback names
+    `Repo`, the wrapper `needs {Repo {..r}}`.
+  - saga_http: `serve`, `serve_streaming` and the supervisor loops need
+    `Process {Server}`; `serve` no longer lists `Actor`, `Monitor` and
+    `Timer`, which `spawn` provides to the processes it starts.
+  - edda: errors from earlier saga_http and saga_json changes fixed
+    (WebSocket route handlers, `WebSocketUpgrade` bodies, an unreachable
+    arm).
+  - Reference docs regenerated in all four.
+- **Website**: the "Operations That Take Callbacks" guide section, notes in
+  concurrency, refs and handler patterns, regenerated stdlib pages and
+  `llms-full.txt`, and the ecosystem pages synced.
 - `examples/64-callback-operations.saga` shows the semantics end to end.
-- Behaviour change to tell users of kraken: a transaction body's queries
-  now go to the transaction's `body_repo` (named in the callback's type, so
-  the arm provides it). They used to go to the repository around the
-  `transaction!` (the callback took `Repo` from where it was performed),
-  which uses the same connection, so the only visible difference is that a
-  nested `transaction` inside a body is now rejected by `body_repo`
-  (`NestedTransaction`) instead of starting a nested pgo transaction.
+- **The `spawn` frame gap** (a spawned function used the frame where
+  `spawn!` was performed): fixed. It is called with the frame outside the
+  `with` that installed `beam_actor`, which made the evidence forwarding
+  added for it (open ABI for rows with callback rows,
+  `EvidenceAbi::callback_effects`) unnecessary; that was removed.
+- Behaviour change for kraken users: a transaction body's queries go to the
+  transaction's `body_repo` (the arm provides `Repo`), so a nested
+  `transaction` inside a body is rejected with `NestedTransaction`.
 
 ## References
 
-- Prototype of the typechecker rule, approximate and uncommitted: worktree
-  `.claude/worktrees/agent-a4484597134b71651`, branch
-  `worktree-agent-a4484597134b71651`, new file
-  `src/typechecker/callback_prov.rs` (tracks provenance per perform. It has
-  known gaps: lambdas counted where written, handler and impl bodies
-  ignored). Useful for the list of what breaks, not as the implementation.
-  Remove the worktree when done.
 - `docs/effect-implementation.md`: "The Continuation of a `with`",
   "Operations that carry a callback", "A `resume` in another frame".

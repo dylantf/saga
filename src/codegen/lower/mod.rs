@@ -32,8 +32,9 @@ use util::{cerl_call, core_var, lower_string_to_binary};
 
 pub(super) type Clause<'a> = (&'a [Pat], &'a Option<Box<Expr>>, &'a Expr);
 
-/// A perform-site frame captured by an operation callback, and the effects
-/// the callback's parameter type names.
+/// The perform-site frame captured by a callback a BEAM-native operation
+/// runs, and the effects the callback's parameter type names (the ones it
+/// may take from that frame).
 pub(super) type CapturedCallbackEvidence = (EvidenceFrame, Vec<String>);
 
 /// Lower a simple expression used as a bitstring segment size.
@@ -300,10 +301,15 @@ pub struct Lowerer<'a> {
     /// without the normal project-wide precompute checkpoint. Plans remain
     /// module-separated and are consulted only by semantic module.
     fallback_effect_abi_plans: HashMap<String, super::call_effects::EffectAbiPlan>,
-    /// Perform-site evidence captured by an open-row callback value, keyed by
-    /// that callback expression's identity, with the effects the callback's
-    /// type names (those it takes from its caller instead).
+    /// Perform-site evidence captured by a callback a BEAM-native operation
+    /// runs, keyed by that callback expression's identity, with the effects
+    /// the callback's type names (those it may take from that frame).
     function_value_captured_evidence: HashMap<NodeId, CapturedCallbackEvidence>,
+    /// Inside a callback run by a BEAM-native operation (the function a
+    /// `spawn` runs), the frame the callback was called with. Its natively
+    /// handled operations stand for the handler that ran it, so a callback
+    /// they run in turn gets this frame, not whatever `with` sits between.
+    native_callback_host: Option<EvidenceFrame>,
     /// Variable name for the continuation parameter in the current handler function.
     /// Set by `build_handler_fun`, read by `Expr::Resume`.
     current_handler_k: Option<String>,
@@ -447,6 +453,7 @@ impl<'a> Lowerer<'a> {
             effect_abi_plan: super::call_effects::EffectAbiPlan::default(),
             fallback_effect_abi_plans: HashMap::new(),
             function_value_captured_evidence: HashMap::new(),
+            native_callback_host: None,
             constructor_atoms,
             resolved: resolution.symbols,
             origins: resolution.origins,

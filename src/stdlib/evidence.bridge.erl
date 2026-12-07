@@ -1,7 +1,7 @@
 -module(std_evidence_bridge).
 -export([find_evidence/2, insert_canonical/2, insert_static/3,
          select_evidence/2, reframe_evidence/3,
-         append_tail/3,
+         fill_named/3,
          lift_evidence/2, lift_all_evidence/2, lift_for/3, install_handler/3, bind/2, mbind/3, reroot/4, run/1,
          abort/3, resume_into/4, fin_resume/4, process_thunk/1, apply_op/2, entry/3]).
 
@@ -82,22 +82,19 @@ reframe_evidence(Evidence, {StaticCount, ForwardStaticPositions}, Selectors) ->
                     not lists:member(I, SelectedPositions)],
     list_to_tuple(Selected ++ Remaining).
 
-%% An effect-operation callback with an open row receives its named effects
-%% from the handler that invokes it, while the unknown row tail comes from the
-%% original perform site. Take the entries for NamedTags from the call-time
-%% frame and every other entry from the captured perform-site frame. Nothing
-%% else in the call-time frame is kept: a handler of an effect in `..r` that
-%% happens to surround the handler arm must not shadow the perform site's.
-%% A named effect the call-time frame lacks (one provided natively, such as
-%% `Actor` under `spawn`) falls back to the captured entry if there is one.
-%% The result is only ever read by tag.
-append_tail(CallEvidence, CapturedEvidence, NamedTags) ->
-    Named = [Entry || Entry <- tuple_to_list(CallEvidence),
-                      lists:member(element(1, Entry), NamedTags)],
-    Supplied = [element(1, Entry) || Entry <- Named],
-    Tail = [Entry || Entry <- tuple_to_list(CapturedEvidence),
-                     not lists:member(element(1, Entry), Supplied)],
-    list_to_tuple(Named ++ Tail).
+%% A callback that a BEAM-native operation runs (`spawn` under `beam_actor`)
+%% is called with the frame of the place its handler was installed, plus
+%% entries for the effects provided natively. An effect its type names that
+%% the call-time frame lacks (`Process` itself: `spawn`'s entry cannot hold
+%% itself) is taken from the frame captured where the operation was
+%% performed. Everything else comes from the call-time frame. The result is
+%% only ever read by tag.
+fill_named(CallEvidence, CapturedEvidence, NamedTags) ->
+    Supplied = [element(1, Entry) || Entry <- tuple_to_list(CallEvidence)],
+    Missing = [Entry || Entry <- tuple_to_list(CapturedEvidence),
+                        lists:member(element(1, Entry), NamedTags),
+                        not lists:member(element(1, Entry), Supplied)],
+    list_to_tuple(Missing ++ tuple_to_list(CallEvidence)).
 
 unique_positions(Positions) -> unique_positions(Positions, []).
 

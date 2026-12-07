@@ -79,7 +79,10 @@ body () = {
     accepted(&twice(src));
     rejected(
         &twice(&src.replace("Twice {Ask, Log}", "Twice {Ask}")),
-        &["passes callbacks that perform {Log}", "write `Twice {Ask, Log}`"],
+        &[
+            "passes callbacks that perform {Log}",
+            "write `Twice {Ask, Log}`",
+        ],
     );
 }
 

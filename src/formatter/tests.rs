@@ -37,10 +37,7 @@ fn formats_callback_rows() {
                fun go : Unit -> Int needs {Twice {Ask, ..e}, Log}\n";
     assert_eq!(fmt(src, 80), src);
     let normalized = try_parse_normalized(src).unwrap();
-    assert_eq!(
-        try_parse_normalized(&fmt(src, 80)).unwrap(),
-        normalized
-    );
+    assert_eq!(try_parse_normalized(&fmt(src, 80)).unwrap(), normalized);
 }
 
 #[test]

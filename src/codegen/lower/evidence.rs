@@ -221,11 +221,11 @@ pub(super) fn reframe_evidence(
     )
 }
 
-/// Combine handler-supplied callback evidence with the frame captured at the
-/// original effect-operation call site: the entries for `named_tags` (the
-/// effects the callback's type names) come from the call-time frame, every
-/// other entry from the captured one. The result has no positional layout.
-pub(super) fn append_tail(
+/// The evidence of a callback run by a BEAM-native operation: the call-time
+/// frame, plus the entries for `named_tags` (the effects the callback's type
+/// names) that it lacks, taken from the frame captured where the operation
+/// was performed. The result has no positional layout.
+pub(super) fn fill_named(
     call_evidence: CExpr,
     captured_evidence: CExpr,
     named_tags: &[String],
@@ -238,7 +238,7 @@ pub(super) fn append_tail(
     });
     cerl_call(
         EVIDENCE_BRIDGE_MODULE,
-        "append_tail",
+        "fill_named",
         vec![call_evidence, captured_evidence, tags],
     )
 }
@@ -654,8 +654,8 @@ mod tests {
     }
 
     #[test]
-    fn append_tail_is_bridge_call() {
-        let call = append_tail(
+    fn fill_named_is_bridge_call() {
+        let call = fill_named(
             CExpr::Var("CallEvidence".to_string()),
             CExpr::Var("CapturedEvidence".to_string()),
             &["Counter".to_string()],
@@ -664,7 +664,7 @@ mod tests {
             panic!("expected bridge call")
         };
         assert_eq!(module, "std_evidence_bridge");
-        assert_eq!(function, "append_tail");
+        assert_eq!(function, "fill_named");
         assert_eq!(args.len(), 3);
         let CExpr::Cons(tag, rest) = &args[2] else {
             panic!("expected a list of named tags")
