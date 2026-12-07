@@ -205,18 +205,16 @@ fn specialize(matrix: &PatMatrix, ctor_name: &str, arity: usize) -> PatMatrix {
                 new_row.extend_from_slice(&row[1..]);
                 result.push(new_row);
             }
-            SPat::Tuple(sub_pats) => {
-                // Tuples in the first column: specialize if we're specializing for tuples
-                // This case handles when ctor_name is "__tuple" (our internal sentinel)
-                if ctor_name == "__tuple" {
-                    let mut new_row: Vec<SPat> = sub_pats.clone();
-                    new_row.extend_from_slice(&row[1..]);
-                    result.push(new_row);
-                }
-                // otherwise skip
+            // Tuples in the first column, when specializing for tuples
+            // (`ctor_name` is "__tuple", our internal sentinel).
+            SPat::Tuple(sub_pats) if ctor_name == "__tuple" => {
+                let mut new_row: Vec<SPat> = sub_pats.clone();
+                new_row.extend_from_slice(&row[1..]);
+                result.push(new_row);
             }
             _ => {
-                // Constructor mismatch or literal -- skip
+                // Constructor mismatch, a tuple when not specializing for
+                // tuples, or a literal -- skip
             }
         }
     }
@@ -252,10 +250,8 @@ fn head_constructors(matrix: &PatMatrix) -> Vec<(String, usize)> {
                     seen.push((name.clone(), args.len()));
                 }
             }
-            SPat::Tuple(elems) => {
-                if seen_names.insert("__tuple".into()) {
-                    seen.push(("__tuple".into(), elems.len()));
-                }
+            SPat::Tuple(elems) if seen_names.insert("__tuple".into()) => {
+                seen.push(("__tuple".into(), elems.len()));
             }
             _ => {}
         }

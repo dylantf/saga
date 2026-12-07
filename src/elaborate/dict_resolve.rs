@@ -290,10 +290,7 @@ impl Elaborator {
                             .then(|| pattern_matched.pop())
                             .flatten()
                     };
-                    match chosen {
-                        Some(key) => (key, true),
-                        None => return None,
-                    }
+                    (chosen?, true)
                 };
                 let dict_name = self.dict_names.get(&key)?;
                 let impl_info = self.impl_infos.get(&key);

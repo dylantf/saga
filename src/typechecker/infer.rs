@@ -1261,14 +1261,11 @@ impl Checker {
         );
 
         let mut current = expr;
-        loop {
-            let ExprKind::App {
-                func: outer,
-                arg: tail,
-            } = &current.kind
-            else {
-                break;
-            };
+        while let ExprKind::App {
+            func: outer,
+            arg: tail,
+        } = &current.kind
+        {
             let ExprKind::App { func: inner, .. } = &outer.kind else {
                 break;
             };
