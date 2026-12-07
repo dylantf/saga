@@ -21,6 +21,9 @@ struct HeaderRegistrationScope {
     local_types: HashMap<String, String>,
     local_traits: HashMap<String, String>,
     local_effects: HashMap<String, String>,
+    /// The canonical names of the cycle's effects declared with a callback
+    /// row (`effect Twice {..r}`).
+    callback_effects: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -87,11 +90,17 @@ impl Checker {
                 resolve_import(&exports, &import.module, prefix, exposed_items.as_deref())?;
             imports.merge(&import_scope);
         }
-        Ok(HeaderRegistrationScope::from_imports(
-            module_name,
-            header,
-            imports,
-        ))
+        let mut scope = HeaderRegistrationScope::from_imports(module_name, header, imports);
+        for (other_module, other) in headers {
+            for (name, effect) in &other.effects {
+                if effect.callback_row {
+                    scope
+                        .callback_effects
+                        .insert(canonical_join(other_module, name));
+                }
+            }
+        }
+        Ok(scope)
     }
 
     fn active_header_lsp_info(
@@ -448,12 +457,27 @@ impl Checker {
         let entries = effects
             .iter()
             .map(|effect| {
-                let args = effect
+                let mut args: Vec<Type> = effect
                     .type_args
                     .iter()
                     .map(|arg| self.header_type_expr_to_type(arg, params, scope))
                     .collect();
-                EffectEntry::unnamed(self.resolve_header_effect_name(&effect.name, scope), args)
+                let name = self.resolve_header_effect_name(&effect.name, scope);
+                let has_callback_row = scope.callback_effects.contains(&name)
+                    || self
+                        .effects
+                        .get(&name)
+                        .is_some_and(|info| info.callback_row.is_some());
+                if has_callback_row {
+                    let row = match &effect.callback_row {
+                        Some((effects, row_vars)) => {
+                            self.header_effect_row(effects, row_vars, params, scope)
+                        }
+                        None => EffectRow::empty(),
+                    };
+                    args.push(crate::typechecker::callback_row_arg(row));
+                }
+                EffectEntry::unnamed(name, args)
             })
             .collect();
         let tails = effect_row_vars
@@ -561,6 +585,7 @@ impl HeaderRegistrationScope {
             local_types,
             local_traits,
             local_effects,
+            callback_effects: Default::default(),
         }
     }
 }

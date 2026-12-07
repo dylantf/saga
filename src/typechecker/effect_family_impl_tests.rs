@@ -17,8 +17,8 @@ use super::effect_family_tests::{accepted, diagnostics, rejected, rejected_as_co
 
 /// `Scope.scoped` takes a callback that may perform `Oops` at any type.
 const SCOPE: &str = "
-effect Scope {
-  fun scoped : (Unit -> Int needs {Oops e, ..r}) -> Int needs {..r}
+effect Scope {..r} {
+  fun scoped : (Unit -> Int needs {Oops e, ..r}) -> Int
 }
 
 fun perform_scoped : Unit -> Int needs {Scope}
@@ -54,8 +54,8 @@ fn handler_arm_cannot_pin_an_operations_omitted_effect_argument() {
     // fill in: every performer gets its own.
     pinned_by_operation(
         "
-effect Scope {
-  fun scoped : (Unit -> Int needs {Oops, ..r}) -> Int needs {..r}
+effect Scope {..r} {
+  fun scoped : (Unit -> Int needs {Oops, ..r}) -> Int
 }
 
 handler closing for Scope {
@@ -102,8 +102,8 @@ effect Other e {
   fun other : e -> Int
 }
 
-effect Two {
-  fun two : (Unit -> Int needs {Oops a, ..r}) -> (Unit -> Int needs {Other b, ..r}) -> Int needs {..r}
+effect Two {..r} {
+  fun two : (Unit -> Int needs {Oops a, ..r}) -> (Unit -> Int needs {Other b, ..r}) -> Int
 }
 
 fun same : (Unit -> Int needs {Oops t, ..r}) -> (Unit -> Int needs {Other t, ..r}) -> Int needs {..r}
@@ -157,8 +157,8 @@ fn handler_for_a_parameterised_effect_may_fix_its_argument() {
     // what it is, and performers of `Scoped String` agree.
     accepted(
         "
-effect Scoped e {
-  fun scoped : (Unit -> Int needs {Oops e, ..r}) -> Int needs {..r}
+effect Scoped e {..r} {
+  fun scoped : (Unit -> Int needs {Oops e, ..r}) -> Int
 }
 
 handler closing for Scoped Int {
@@ -179,8 +179,8 @@ run_inline () = perform_int () with {
     // And a performer at another type is told so.
     rejected(
         "
-effect Scoped e {
-  fun scoped : (Unit -> Int needs {Oops e, ..r}) -> Int needs {..r}
+effect Scoped e {..r} {
+  fun scoped : (Unit -> Int needs {Oops e, ..r}) -> Int
 }
 
 handler closing for Scoped Int {

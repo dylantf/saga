@@ -72,6 +72,9 @@ Purpose:
 
 - Allow forward references between effects in the same module
 - Finish effect metadata now that all effect names exist
+- Check that an operation's open rows are the effect's declared callback row
+  (`effect Twice {..r}`), and that it does not list that row in its own
+  `needs` (`check_op_rows`)
 
 ### 2. Import Processing
 
@@ -333,6 +336,7 @@ Key behavior:
 - applications perform callback-effect absorption logic
 - lambdas isolate body effects, then attach them to the resulting function type
 - `with` subtracts handled effects and re-emits escaping ones
+- an effect with a callback row carries what its operations' callbacks perform as its last argument (`Twice {Ask}`): a perform charges it, the performs in one body join their rows, a declared row must name it (`check_callback_row_declared`), and the `with` handling the effect performs it (see "Callback Rows" in `docs/effect-implementation.md`)
 - function and handler bodies are checked against declared `needs` rows using `check_effects_via_row`
 - guards are pure: every guard (`case` arm, `receive` arm, top-level function clause, local `let` function clause) goes through `check_guard` in `infer.rs`, which infers the guard under its own effect accumulator and requires the resulting row to be the empty row. A named effect in it is an error ("Effect calls are not allowed in guard expressions: this guard needs {...}"), whether it comes from an `op!`, an effectful function, or an effectful function value; so is an open tail that belongs to an enclosing declared signature (`..e`), since the caller chooses what it holds. Any other open tail is an inference variable and is bound to the empty row, so an unannotated parameter called in a guard is inferred as a pure function. An effect handled inside the guard (`when (f x with h) == 1`) never reaches the guard's row and is allowed.
 

@@ -557,6 +557,11 @@ impl<'a> Resolver<'a> {
         for arg in &effect_ref.type_args {
             self.resolve_type_expr(arg);
         }
+        if let Some(row) = &effect_ref.callback_row {
+            for inner in &row.effects {
+                self.record_effect_ref(inner);
+            }
+        }
     }
 
     fn resolve_where_clause(&mut self, where_clause: &[TraitBound]) {

@@ -790,9 +790,12 @@ impl Checker {
                         .map_err(|e| vec![e])?;
                 }
                 Decl::EffectDef {
-                    name, type_params, ..
+                    name,
+                    type_params,
+                    callback_row,
+                    ..
                 } => {
-                    self.register_effect_stub(name, type_params);
+                    self.register_effect_stub(name, type_params, callback_row.is_some());
                 }
                 Decl::TraitDef {
                     name,
@@ -853,12 +856,13 @@ impl Checker {
             if let Decl::EffectDef {
                 name,
                 type_params,
+                callback_row,
                 operations,
                 ..
             } = decl
             {
                 let plain_ops: Vec<_> = operations.iter().map(|a| &a.node).collect();
-                self.register_effect_ops(name, type_params, &plain_ops)
+                self.register_effect_ops(name, type_params, callback_row.as_ref(), &plain_ops)
                     .map_err(|e| vec![e])?;
             }
         }

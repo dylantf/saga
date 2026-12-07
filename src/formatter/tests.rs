@@ -32,6 +32,18 @@ fn try_parse_normalized(source: &str) -> Option<Vec<Decl>> {
 }
 
 #[test]
+fn formats_callback_rows() {
+    let src = "effect Twice {..r} {\n  fun twice : (Unit -> Int needs {..r}) -> Int\n}\n\n\
+               fun go : Unit -> Int needs {Twice {Ask, ..e}, Log}\n";
+    assert_eq!(fmt(src, 80), src);
+    let normalized = try_parse_normalized(src).unwrap();
+    assert_eq!(
+        try_parse_normalized(&fmt(src, 80)).unwrap(),
+        normalized
+    );
+}
+
+#[test]
 fn formats_plain_deriving_clause_unchanged() {
     assert_eq!(
         fmt("record User { id: Int } deriving (Generic, ToJson)\n", 80),
@@ -210,6 +222,7 @@ fn normalize_decl(d: &mut Decl) {
         Decl::EffectDef {
             id,
             name_span,
+            callback_row,
             operations,
             dangling_trivia,
             span,
@@ -218,6 +231,9 @@ fn normalize_decl(d: &mut Decl) {
             *id = NID;
             *name_span = S;
             *span = S;
+            if let Some((_, row_span)) = callback_row {
+                *row_span = S;
+            }
             dangling_trivia.clear();
             for op in operations.iter_mut() {
                 normalize_annotated(op, normalize_effect_op);
@@ -855,6 +871,13 @@ fn normalize_effect_ref(er: &mut EffectRef) {
     er.span = S;
     for te in er.type_args.iter_mut() {
         normalize_type_expr(te);
+    }
+    if let Some(row) = &mut er.callback_row {
+        row.span = S;
+        row.effects.iter_mut().for_each(normalize_effect_ref);
+        for (_, span) in row.row_vars.iter_mut() {
+            *span = S;
+        }
     }
 }
 

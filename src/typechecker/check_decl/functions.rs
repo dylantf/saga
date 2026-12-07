@@ -340,10 +340,24 @@ impl Checker {
         // {..e})`), which the caller performs by calling what it got back,
         // and those of a returned handler's `needs` (`-> Handler E needs
         // {..e}`), which the caller performs by installing it.
+        // A tail in the callback row of an effect the function performs
+        // (`Repo {..r}`) is forwarded too: the `with` handling the effect
+        // performs it.
+        let callback_tails = |row: &EffectRow| -> Vec<Type> {
+            row.effects
+                .iter()
+                .filter_map(crate::typechecker::entry_callback_row)
+                .flat_map(|row| row.tails.clone())
+                .collect()
+        };
         let mut forwarding_tails: Vec<Type> = declared_row.tails.clone();
+        let applied_declared = self.sub.apply_effect_row(&declared_row);
+        forwarding_tails.extend(callback_tails(&applied_declared));
         let mut current = self.sub.apply(&result_ty);
         while let Type::Fun(_, ret, row) = current {
-            forwarding_tails.extend(self.sub.apply_effect_row(&row).tails);
+            let row = self.sub.apply_effect_row(&row);
+            forwarding_tails.extend(callback_tails(&row));
+            forwarding_tails.extend(row.tails);
             current = *ret;
         }
         if let Type::Con(name, args) = &current
@@ -488,6 +502,9 @@ impl Checker {
                     err_span,
                 )?;
             }
+            // The body is complete: what its performs' callbacks left open
+            // can take nothing more.
+            self.close_callback_rows(&all_body_effs, None, err_span)?;
 
             // Check for effects declared but never used. `all_body_effs` now
             // accurately reflects what the body performs (no absorption fudging),

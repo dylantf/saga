@@ -2434,6 +2434,40 @@ fn fun_annotation_needs_and_where() {
     }
 }
 
+/// An effect declares the row its operations' callbacks perform, and a row
+/// says what an effect's callbacks perform after its name.
+#[test]
+fn callback_rows_parse() {
+    let decls = parse(
+        "effect Twice a {..r} {\n  fun twice : (Unit -> a needs {..r}) -> a\n}\n\
+         fun go : Unit -> Int needs {Twice Int {Ask, ..e}, Log}",
+    );
+    match &decls[0] {
+        Decl::EffectDef {
+            type_params,
+            callback_row,
+            operations,
+            ..
+        } => {
+            assert_eq!(type_params.len(), 1);
+            assert_eq!(callback_row.as_ref().map(|(n, _)| n.as_str()), Some("r"));
+            assert_eq!(operations.len(), 1);
+        }
+        other => panic!("expected an effect, got {other:?}"),
+    }
+    match &decls[1] {
+        Decl::FunSignature { effects, .. } => {
+            assert_eq!(effect_names(effects), vec!["Twice", "Log"]);
+            let row = effects[0].callback_row.as_ref().expect("a callback row");
+            assert_eq!(effect_names(&row.effects), vec!["Ask"]);
+            assert_eq!(row.row_vars[0].0, "e");
+            assert_eq!(effects[0].type_args.len(), 1);
+            assert!(effects[1].callback_row.is_none());
+        }
+        other => panic!("expected a signature, got {other:?}"),
+    }
+}
+
 /// `needs` directly after a `Handler ...` type belongs to the handler; a
 /// function's own row follows a parenthesized handler type.
 #[test]

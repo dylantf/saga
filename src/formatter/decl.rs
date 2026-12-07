@@ -422,6 +422,7 @@ pub fn format_effect_def(
     public: bool,
     name: &str,
     type_params: &[TypeParam],
+    callback_row: Option<&str>,
     operations: &[Annotated<EffectOp>],
     dangling: &[Trivia],
 ) -> Doc {
@@ -437,6 +438,9 @@ pub fn format_effect_def(
     for tp in type_params {
         header.push(' ');
         write!(header, "{}", tp).unwrap();
+    }
+    if let Some(row) = callback_row {
+        write!(header, " {{..{}}}", row).unwrap();
     }
     header.push_str(" {");
     parts.push(Doc::text(header));

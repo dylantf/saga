@@ -327,7 +327,7 @@ fn format_needs_inner(effects: &[EffectRef], effect_row_var: &[(String, Span)]) 
 }
 
 pub fn format_effect_ref(e: &EffectRef) -> Doc {
-    if e.type_args.is_empty() {
+    let head = if e.type_args.is_empty() {
         Doc::text(&e.name)
     } else {
         let args: Vec<Doc> = e.type_args.iter().map(format_type_expr).collect();
@@ -336,6 +336,21 @@ pub fn format_effect_ref(e: &EffectRef) -> Doc {
             Doc::text(" "),
             Doc::join(Doc::text(" "), args)
         ]
+    };
+    match &e.callback_row {
+        None => head,
+        Some(row) => {
+            let mut parts: Vec<Doc> = row.effects.iter().map(format_effect_ref).collect();
+            for (var, _) in &row.row_vars {
+                parts.push(Doc::text(format!("..{}", var)));
+            }
+            docs![
+                head,
+                Doc::text(" {"),
+                Doc::join(Doc::text(", "), parts),
+                Doc::text("}")
+            ]
+        }
     }
 }
 

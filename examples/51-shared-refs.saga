@@ -64,4 +64,4 @@ main () = {
 
   let total = get! counter
   dbg $"{show num_workers} workers x {show increments_per_worker} increments = {show total}"
-} with {ets_ref, beam_actor}
+} with {beam_actor, ets_ref}

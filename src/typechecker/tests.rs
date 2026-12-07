@@ -6707,7 +6707,7 @@ fn effect_op_row_variable_freshens_per_call_site() {
            }\n\
          }\n\
          fun parent : Unit -> Unit\n  \
-           needs {Process, Actor Msg, Monitor, Timer, Logger}\n\
+           needs {Process {Logger}, Actor Msg, Monitor, Timer}\n\
          parent () = {\n  \
            let _pid = spawn! (fun () -> worker ())\n  \
            ()\n\
@@ -9659,21 +9659,21 @@ go param = {{
 
 /// Where a call charges what it performs: an operation's effect and its
 /// `needs` on the arrow that saturates it, and every arrow a call applies.
-/// Each case is a function `go` declared with `needs {Saga}` only, whose
-/// body reaches `Inv` through the shape named; all must be rejected for
-/// using `Inv` undeclared.
+/// An operation's callbacks are charged to the operation's effect (`Saga
+/// {Inv}`). Each case is a function `go` declared with `needs {Saga}` only,
+/// whose body reaches `Inv` through the shape named; all must be rejected
+/// for using `Inv` undeclared.
 #[test]
 fn calls_charge_the_row_of_every_arrow_they_apply() {
     let prelude = "effect Inv {
   fun reserve : Int -> String
   fun release : String -> Unit
 }
-effect Saga {
-  fun step1 : (action: Unit -> a needs {..r}) -> a needs {..r}
-  fun step_n : (action: Unit -> a needs {..r}) -> (n: Int) -> a needs {..r}
-  fun step2 : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a needs {..r}
-  fun step_rs : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..s}) -> a needs {..r, ..s}
-  fun step_late : (n: Int) -> (action: Unit -> a needs {..r}) -> a needs {..r}
+effect Saga {..r} {
+  fun step1 : (action: Unit -> a needs {..r}) -> a
+  fun step_n : (action: Unit -> a needs {..r}) -> (n: Int) -> a
+  fun step2 : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a
+  fun step_late : (n: Int) -> (action: Unit -> a needs {..r}) -> a
 }
 fun both : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a needs {..r}
 both action undo = {
@@ -9696,10 +9696,6 @@ mk () = {
         (
             "op, two callbacks",
             "step2! (fun () -> reserve! 1) (fun _ -> ())",
-        ),
-        (
-            "op, two rows",
-            "step_rs! (fun () -> reserve! 1) (fun _ -> ())",
         ),
         (
             "op, value then callback",
@@ -9726,7 +9722,9 @@ mk () = {
             Err(err) => err,
         };
         assert!(
-            err.message.contains("Inv") && err.message.contains("not declared"),
+            err.message.contains("Inv")
+                && (err.message.contains("not declared")
+                    || err.message.contains("write `Saga {Inv}`")),
             "{what}: expected `go` to be rejected for using Inv, got: {}",
             err.message
         );
@@ -9771,8 +9769,8 @@ fn callbacks_sharing_a_row_may_perform_different_effects() {
   fun release : String -> Unit
 }
 effect Log { fun log : String -> Unit }
-effect Saga {
-  fun step2 : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a needs {..r}
+effect Saga {..r} {
+  fun step2 : (action: Unit -> a needs {..r}) -> (undo: a -> Unit needs {..r}) -> a
 }
 fun both : (undo: String -> Unit needs {..r}) -> (action: Unit -> String needs {..r}) -> String needs {..r}
 both undo action = {
@@ -9786,8 +9784,16 @@ both undo action = {
         ("Inv", "both (fun s -> release! s) (fun () -> \"pure\")"),
         ("Inv, Log", "both (fun s -> log! s) (fun () -> reserve! 1)"),
         (
-            "Saga, Inv",
+            "Saga {Inv}",
             "step2! (fun () -> \"s\") (fun s -> release! s)",
+        ),
+        (
+            "Saga {Inv, Log}",
+            "step2! (fun () -> reserve! 1) (fun s -> log! s)",
+        ),
+        (
+            "Saga {Inv, Log}",
+            "{\n  let _ = step2! (fun () -> reserve! 1) (fun _ -> ())\n  step2! (fun () -> \"s\") (fun s -> log! s)\n}",
         ),
     ] {
         let src = format!("{prelude}fun go : Unit -> String needs {{{needs}}}\ngo () = {body}\n");

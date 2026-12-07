@@ -237,10 +237,19 @@ fn format_decl(decl: &Decl) -> Doc {
             public,
             name,
             type_params,
+            callback_row,
             operations,
             dangling_trivia,
             ..
-        } => format_effect_def(doc, *public, name, type_params, operations, dangling_trivia),
+        } => format_effect_def(
+            doc,
+            *public,
+            name,
+            type_params,
+            callback_row.as_ref().map(|(row, _)| row.as_str()),
+            operations,
+            dangling_trivia,
+        ),
         Decl::NewEffect {
             public,
             name,

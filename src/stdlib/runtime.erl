@@ -95,9 +95,10 @@ apply_n(F, Args) when is_function(F) ->
 apply_n(F, _Args) ->
     erlang:error({badfun, F}).
 
-%% One exception to "performs no effects of its own": a callback passed to an
-%% effect operation keeps the frame of its perform site, which a `with' may
-%% have lifted, so what it returns may be a suspension. The caller is a pure
+%% One exception to "performs no effects of its own": a callback run in a
+%% native context (the function `spawn' starts) keeps the frame of its
+%% perform site, which a `with' may have lifted, so what it returns may be a
+%% suspension. The caller is a pure
 %% call and needs a plain value: `std_evidence_bridge:run/1', which also
 %% sends what it performs to the handlers a resumed computation runs under.
 run_pure(G, Args) ->

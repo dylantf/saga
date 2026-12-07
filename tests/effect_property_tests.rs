@@ -1301,7 +1301,7 @@ fn neweffect_handler_factory_captures_dynamic_handler_and_forwards_open_row() {
     let src = r#"
 type TxError e = TransactionFailed | RolledBack e
 
-effect Repo {
+effect Repo {..r} {
   fun read : Unit -> String
   fun transaction :
     (Unit -> Result a e needs {..r})
@@ -1340,14 +1340,16 @@ auth_repo backend = handler for AuthRepo {
   }
 }
 
-fun program : Unit -> Result String (TxError String) needs {AuthRepo}
+# The callback's `read!` runs in the arm, outside the `with` handling the
+# `transaction!`: the next `AuthRepo` handler out serves it.
+fun program : Unit -> Result String (TxError String) needs {AuthRepo {AuthRepo}}
 program () = AuthRepo.transaction! (fun () -> Ok (AuthRepo.read! ()))
 
 pub fun result : Unit -> String
 result () = {
   let base = empty_repo ()
   let auth = auth_repo base
-  case (program () with auth) {
+  case ((program () with auth) with auth) {
     Ok value -> value
     Err _ -> "error"
   }
@@ -1572,12 +1574,11 @@ effect InnerTransaction {
     -> Result a e
 }
 
-pub effect Repo {
+pub effect Repo {..r} {
   fun ping : Unit -> Unit
   fun transaction :
     (Unit -> Result a e needs {Repo, Abort e, ..r})
     -> Result a e
-    needs {..r}
 }
 
 fun inner_transaction : Unit -> Handler InnerTransaction
@@ -1635,7 +1636,7 @@ operation () = {
   stop ()
 }
 
-fun run : Unit -> Result Int String needs {Repo, Trace, Abort String}
+fun run : Unit -> Result Int String needs {Repo {Trace}}
 run () = transaction! (fun () -> {
   operation ()
   Ok 42
@@ -1668,11 +1669,10 @@ effect Rollback e {
 
 type Outcome a e = Completed a | Returned e | Aborted e
 
-effect Repo {
+effect Repo {..r} {
   fun transaction :
-    (Unit -> Result a e needs {Rollback e, ..r})
+    (Unit -> Result a e needs {Repo, Rollback e, ..r})
     -> Result a e
-    needs {..r}
 }
 
 fun run_logical :
@@ -1706,7 +1706,7 @@ handler empty_repo for Repo {
 fun transaction :
      (Unit -> Result a e needs {Repo, Rollback e, ..r})
   -> Result a e
-  needs {Repo, ..r}
+  needs {Repo {..r}}
 transaction body = transaction! body
 
 pub fun result : Unit -> String
@@ -4154,19 +4154,20 @@ result () = decode_text () with { fail s = resume (String.length s) }
 }
 
 // ---------------------------------------------------------------------------
-// Callback overlay: a callback passed to an effect operation, typed
-// `needs {Counter, ..r}`, takes its named effects (`Counter`) from the frame
-// the handler arm calls it with and everything in `..r` from the frame the
-// operation was performed in. Each handler resumes with a distinct number so
-// the result shows which one was reached.
+// Callback frames: a callback passed to an effect operation, typed
+// `needs {Counter, ..r}`, runs where the handler's arm calls it. It takes
+// its named effects (`Counter`) from the frame the arm calls it with, and
+// what is in `..r` reaches the handlers around the handler's `with`, which
+// the arm runs under. Each handler resumes with a distinct number so the
+// result shows which one was reached.
 // ---------------------------------------------------------------------------
 
 const OVERLAY_PRELUDE: &str = r#"module Main
 
 effect Log { fun log : Unit -> Int }
 effect Counter { fun tick : Unit -> Int }
-effect Scope {
-  fun scoped : (Unit -> Int needs {Counter, ..r}) -> Int needs {..r}
+effect Scope {..r} {
+  fun scoped : (Unit -> Int needs {Counter, ..r}) -> Int
 }
 "#;
 
@@ -4174,11 +4175,10 @@ fn overlay_src(body: &str) -> String {
     format!("{OVERLAY_PRELUDE}\n{body}")
 }
 
-/// The arm runs under the outer `Log` handler (2) and the operation is
-/// performed under the inner one (1). `Log` is in `..r`, so the callback
-/// reaches the inner handler.
+/// `Log` is in `..r`: the callback reaches the `Log` handler around the
+/// handler (2), as the arm's own `log!` does.
 #[test]
-fn callback_overlay_tail_effect_comes_from_the_perform_site() {
+fn callback_tail_effect_reaches_the_handlers_around_the_operations_with() {
     let src = overlay_src(
         r#"handler scope_h for Scope needs {Log} {
   scoped body = {
@@ -4188,23 +4188,20 @@ fn callback_overlay_tail_effect_comes_from_the_perform_site() {
   }
 }
 
-fun perform : Unit -> Int needs {Scope, Log}
+fun perform : Unit -> Int needs {Scope {Log}}
 perform () = scoped! (fun () -> log! () + tick! ())
 
 pub fun result : Unit -> Int
-result () = {
-  perform () with { log () = resume 1 }
-} with { scope_h, log () = resume 2 }
+result () = perform () with { scope_h, log () = resume 2 }
 "#,
     );
-    // arm's own log = 2, callback's log = 1, callback's tick = 100
-    check_result_int("callback_overlay_tail_from_perform_site", &src, 2101);
+    // arm's own log = 2, callback's log = 2, callback's tick = 100
+    check_result_int("callback_tail_reaches_handlers_around_with", &src, 2102);
 }
 
-/// The same with a named function as the callback, which is wrapped rather
-/// than overlaying in its own body.
+/// The same with a named function as the callback.
 #[test]
-fn callback_overlay_tail_effect_comes_from_the_perform_site_for_named_callback() {
+fn callback_tail_effect_reaches_the_handlers_around_the_operations_with_for_named_callback() {
     let src = overlay_src(
         r#"handler scope_h for Scope needs {Log} {
   scoped body = {
@@ -4217,22 +4214,20 @@ fn callback_overlay_tail_effect_comes_from_the_perform_site_for_named_callback()
 fun work : Unit -> Int needs {Counter, Log}
 work () = log! () + tick! ()
 
-fun perform : Unit -> Int needs {Scope, Log}
+fun perform : Unit -> Int needs {Scope {Log}}
 perform () = scoped! work
 
 pub fun result : Unit -> Int
-result () = {
-  perform () with { log () = resume 1 }
-} with { scope_h, log () = resume 2 }
+result () = perform () with { scope_h, log () = resume 2 }
 "#,
     );
-    check_result_int("callback_overlay_tail_named_callback", &src, 2101);
+    check_result_int("callback_tail_named_callback", &src, 2102);
 }
 
 /// The perform site has a `Counter` handler too (5), but `Counter` is named
 /// by the callback's type, so the one the arm installs (100) wins.
 #[test]
-fn callback_overlay_named_effect_comes_from_the_handler_arm() {
+fn callback_named_effect_comes_from_the_handler_arm() {
     let src = overlay_src(
         r#"handler scope_h for Scope needs {Log} {
   scoped body = {
@@ -4241,65 +4236,61 @@ fn callback_overlay_named_effect_comes_from_the_handler_arm() {
   }
 }
 
-fun perform : Unit -> Int needs {Scope, Log, Counter}
+fun perform : Unit -> Int needs {Scope {Log}, Counter}
 perform () = tick! () * 10000 + scoped! (fun () -> log! () + tick! ())
 
 pub fun result : Unit -> Int
 result () = {
-  perform () with { log () = resume 1, tick () = resume 5 }
+  perform () with { tick () = resume 5 }
 } with { scope_h, log () = resume 2 }
 "#,
     );
-    // perform's own tick = 5, arm's log = 2, callback's tick = 100, log = 1
-    check_result_int("callback_overlay_named_from_arm", &src, 52101);
+    // perform's own tick = 5, arm's log = 2, callback's tick = 100, log = 2
+    check_result_int("callback_named_from_arm", &src, 52102);
 }
 
 /// The arm does not handle `Counter` itself: it passes on the one its
-/// handler was installed under (100), not the perform site's (5).
+/// handler was installed under (100).
 #[test]
-fn callback_overlay_named_effect_comes_from_the_handlers_own_frame() {
+fn callback_named_effect_comes_from_the_handlers_own_frame() {
     let src = overlay_src(
         r#"handler scope_h for Scope needs {Counter, Log} {
   scoped body = resume (body () + log! () * 1000)
 }
 
-fun perform : Unit -> Int needs {Scope, Log, Counter}
+fun perform : Unit -> Int needs {Scope {Log}}
 perform () = scoped! (fun () -> log! () + tick! ())
 
 pub fun result : Unit -> Int
-result () = {
-  perform () with { log () = resume 1, tick () = resume 5 }
-} with { scope_h, log () = resume 2, tick () = resume 100 }
+result () = perform () with { scope_h, log () = resume 2, tick () = resume 100 }
 "#,
     );
-    check_result_int("callback_overlay_named_from_handler_frame", &src, 2101);
+    check_result_int("callback_named_from_handler_frame", &src, 2102);
 }
 
-/// `Log` is handled only around the perform site; the handler knows nothing
-/// about it.
+/// `Log` is handled only around the handler, which knows nothing about it.
 #[test]
-fn callback_overlay_reaches_an_effect_only_the_perform_site_has() {
+fn callback_reaches_an_effect_the_handler_does_not_know() {
     let src = overlay_src(
         r#"handler scope_h for Scope {
   scoped body = resume (body () with { tick () = resume 100 })
 }
 
-fun perform : Unit -> Int needs {Scope, Log}
+fun perform : Unit -> Int needs {Scope {Log}}
 perform () = scoped! (fun () -> log! () + tick! ())
 
 pub fun result : Unit -> Int
-result () = {
-  perform () with { log () = resume 1 }
-} with scope_h
+result () = perform () with { scope_h, log () = resume 1 }
 "#,
     );
-    check_result_int("callback_overlay_perform_site_only_effect", &src, 101);
+    check_result_int("callback_unknown_to_handler", &src, 101);
 }
 
-/// An operation with a callback performed inside another's callback, each
-/// under its own `Log` handler, with a third around the handler.
+/// An operation performed inside another's callback runs where that
+/// callback runs, in the arm: it goes to the next handler of the effect
+/// out, not to the one whose arm runs it.
 #[test]
-fn callback_overlay_nested_operations_each_keep_their_perform_site() {
+fn callback_performing_its_own_effect_reaches_the_next_handler_out() {
     let src = overlay_src(
         r#"handler scope_h for Scope needs {Log} {
   scoped body = {
@@ -4308,24 +4299,23 @@ fn callback_overlay_nested_operations_each_keep_their_perform_site() {
   }
 }
 
-fun inner : Unit -> Int needs {Scope, Log}
+fun inner : Unit -> Int needs {Scope {Log}}
 inner () = scoped! (fun () -> log! () + tick! ())
 
-fun outer : Unit -> Int needs {Scope, Log}
-outer () = scoped! (fun () -> {
-  let nested = inner () with { log () = resume 10 }
-  log! () + tick! () + nested
-})
+fun outer : Unit -> Int needs {Scope {Log, Scope {Log}}}
+outer () = scoped! (fun () -> log! () + tick! () + inner ())
 
 pub fun result : Unit -> Int
 result () = {
-  outer () with { log () = resume 1 }
-} with { scope_h, log () = resume 3 }
+  (outer () with scope_h) with {
+    scoped body = resume ((body () with { tick () = resume 1000 }) * 7)
+  }
+} with { log () = resume 3 }
 "#,
     );
-    // outer callback: 1 + 100; inner callback: 10 + 100; the arm's own log
-    // (3), once per `scoped!`: 2 * 30000
-    check_result_int("callback_overlay_nested_operations", &src, 60211);
+    // inner's callback, under the second handler: (3 + 1000) * 7 = 7021;
+    // outer's callback: 3 + 100 + 7021; scope_h's arm adds 3 * 10000.
+    check_result_int("callback_own_effect_next_handler", &src, 37124);
 }
 
 /// Compile a single module and call its entry point `main:main(unit)`.
@@ -6752,16 +6742,15 @@ result () = one head_if <> "|" <> one ascribed <> "|" <> one sc_skipped <> "|" <
 }
 
 /// A callback argument of an operation that is lifted because an operation
-/// follows it keeps its type, so it is still wrapped to run against the
-/// perform-site handlers.
+/// follows it keeps its type, and runs with the frame the arm calls it with.
 #[test]
-fn lifted_callback_argument_of_operation_keeps_perform_site_handlers() {
+fn lifted_callback_argument_of_operation_runs_where_the_arm_calls_it() {
     let src = r#"module Main
 
 effect Inner { fun inner : Unit -> Int }
 effect Mark { fun mark : Int -> Int }
-effect Scope {
-  fun scope : (Unit -> Int needs {Inner, ..r}) -> Int -> Int needs {..r}
+effect Scope {..r} {
+  fun scope : (Unit -> Int needs {Inner, ..r}) -> Int -> Int
 }
 
 fun cb_a : Unit -> Int needs {Inner, Mark}
@@ -6770,7 +6759,7 @@ cb_a () = inner! () + mark! 5
 fun choose : Int -> (Unit -> Int needs {Inner, Mark})
 choose i = cb_a
 
-fun lifted : Unit -> Int needs {Scope, Mark}
+fun lifted : Unit -> Int needs {Scope {Mark}, Mark}
 lifted () = scope! (choose 1) (mark! 2)
 
 pub fun result : Unit -> Int
@@ -7537,7 +7526,7 @@ const DELIMITED_PRELUDE: &str = r#"module Main
 effect Stop { fun stop : Int -> Int }
 effect Ask { fun ask : Unit -> Int }
 effect Ask2 { fun ask2 : Unit -> Int }
-effect Scope { fun scope : (Unit -> Int needs {..r}) -> Int needs {..r} }
+effect Scope {..r} { fun scope : (Unit -> Int needs {..r}) -> Int }
 
 fun ask_stop : Unit -> Int needs {Stop, Ask}
 ask_stop () = {
@@ -7566,8 +7555,9 @@ const DELIMITED_OUTER_STOPS: &[(&str, &str)] = &[
 ];
 
 /// Each cell is the body of a `Int -> Int needs {Stop}` function (or
-/// `needs {Stop, Scope}` when it uses `scope!`); `wants` are its values
-/// under [`DELIMITED_OUTER_STOPS`], in order.
+/// `needs {Stop, Scope {Stop}}` when it uses `scope!`, run under a `Scope`
+/// handler inside the `Stop` one); `wants` are its values under
+/// [`DELIMITED_OUTER_STOPS`], in order.
 fn check_delimited_cells(fixture: &str, extra: &str, cells: &[(&str, &str, [i64; 4])]) {
     let mut src = String::from(DELIMITED_PRELUDE);
     src.push_str(extra);
@@ -7576,7 +7566,7 @@ fn check_delimited_cells(fixture: &str, extra: &str, cells: &[(&str, &str, [i64;
     for (label, body, values) in cells {
         let uses_scope = body.contains("scope!");
         let row = if uses_scope {
-            "{Stop, Scope}"
+            "{Stop, Scope {Stop}}"
         } else {
             "{Stop}"
         };
@@ -7584,14 +7574,16 @@ fn check_delimited_cells(fixture: &str, extra: &str, cells: &[(&str, &str, [i64;
             "\nfun {label} : Int -> Int needs {row}\n{label} _ = {{\n{body}\n}}\n"
         ));
         for ((stop_label, stop_arm), want) in DELIMITED_OUTER_STOPS.iter().zip(values) {
-            let scope_arm = if uses_scope {
-                ", scope g = { let r = g (); resume (r + 1) }"
+            // The `Scope` handler's arm calls the callback, whose `Stop`
+            // reaches the `Stop` handler around it.
+            let call = if uses_scope {
+                format!("({label} 0 with {{ scope g = {{ let r = g (); resume (r + 1) }} }})")
             } else {
-                ""
+                format!("{label} 0")
             };
             let name = format!("{label}_{stop_label}");
             src.push_str(&format!(
-                "\npub fun {name} : Unit -> Int\n{name} () = {label} 0 with {{ {stop_arm}{scope_arm} }}\n"
+                "\npub fun {name} : Unit -> Int\n{name} () = {call} with {{ {stop_arm} }}\n"
             ));
             functions.push(name.clone());
             wants.push((name, *want));
@@ -7700,9 +7692,10 @@ poly () = twice_apply (fun x -> x + stop! x + ask! ()) 1
 /// A callback passed to an operation. Handled by the delimited `with`
 /// itself, the arm runs the callback against the lifted frame. Handled
 /// further out, the outer arm runs a callback that was built inside the
-/// `with`: the operations it performs (of the lifted frame, and of the
-/// delimited handler) still reach their handlers with the rest of the
-/// callback, of the outer arm and of the enclosing body behind them.
+/// `with`, where the arm runs: what it performs reaches the handlers around
+/// the outer arm's `with`, with the rest of the callback, of the outer arm
+/// and of the enclosing body behind them. (The delimited handler cannot
+/// serve the callback: see `callback_effects_skip_the_withs_in_between`.)
 #[test]
 fn callbacks_across_a_delimited_with() {
     check_delimited_cells(
@@ -7718,11 +7711,6 @@ fn callbacks_across_a_delimited_with() {
                 "outer_arm_runs_callback",
                 "  let v = {\n    let s = scope! (fun () -> stop! 2 * 3)\n    s + ask! ()\n  } with { ask () = (resume 1) + 10 }\n  v + 100",
                 [1000, 118, 236, 118 + 121],
-            ),
-            (
-                "outer_arm_callback_uses_delimited_handler",
-                "  let v = {\n    let s = scope! (fun () -> ask! () * 3)\n    s * 2 + stop! 1\n  } with { ask () = (resume 1) * 5 }\n  v + 100",
-                [1000, 145, 290, 145 + 150],
             ),
         ],
     );
@@ -7856,7 +7844,7 @@ effect Ask { fun ask : Unit -> Int }
 fun recv : Unit -> Int needs {Actor Int}
 recv () = receive { n -> n }
 
-fun work : Unit -> Int needs {Stop, Process, Actor Int}
+fun work : Unit -> Int needs {Process {Stop}, Actor Int}
 work () = {
   let me = self! ()
   let v = {
@@ -7868,7 +7856,7 @@ work () = {
 }
 
 pub fun result : Unit -> String
-result () = show ((work () with { stop i = resume i }) with beam_actor)
+result () = show ((work () with beam_actor) with { stop i = resume i })
 "#;
     check_result_string("spawn_inside_delimited", src, "117");
 }
@@ -8062,11 +8050,12 @@ call_under build = {{
 
 /// A state-passing function built under a handler of `Stop` that adds 1000
 /// and called under one that adds 1 (as in the test above), whose `Stop` is
-/// performed where the resumed computation does not suspend to its `with`:
-/// in the callback of an operation (performed in place), in `catch_panic`
-/// and in a `finally` cleanup (run sites), and in a process it spawns. Each
-/// went to the handler it was built under (1140 for 141; for the cleanup,
-/// whose `Stop` the caller's handler answers by aborting, 140 for 7000).
+/// performed in the callback of an operation (run by the arm of the handler
+/// where the computation is resumed), where the resumed computation does
+/// not suspend to its `with` (in `catch_panic` and in a `finally` cleanup,
+/// run sites), and in a process it spawns. Each went to the handler it was
+/// built under (1140 for 141; for the cleanup, whose `Stop` the caller's
+/// handler answers by aborting, 140 for 7000).
 #[test]
 fn what_a_resumption_performs_in_place_goes_to_the_handlers_where_it_is_resumed() {
     let src = format!(
@@ -8076,7 +8065,7 @@ import Std.Actor (Process, Actor, beam_actor)
 
 effect Res {{ fun acquire : Unit -> Int }}
 
-fun via_callback : Unit -> Int needs {{Stop, State, Scope}}
+fun via_callback : Unit -> Int needs {{Stop, State, Scope {{Stop}}}}
 via_callback () = {{
   let s = get! ()
   let t = scope! (fun () -> stop! s)
@@ -8105,7 +8094,7 @@ via_finally () = {{
   get! ()
 }}
 
-fun via_spawn : Unit -> Int needs {{Stop, State, Process, Actor Int}}
+fun via_spawn : Unit -> Int needs {{State, Process {{Stop}}, Actor Int}}
 via_spawn () = {{
   let s = get! ()
   let me = self! ()
@@ -8115,7 +8104,7 @@ via_spawn () = {{
   get! ()
 }}
 
-fun build_callback : Unit -> (Int -> Int needs {{Stop, Scope}})
+fun build_callback : Unit -> (Int -> Int needs {{Stop, Scope {{Stop}}}})
 build_callback () =
   ((via_callback () with passing) with {{ scope f = resume (f ()) }}) with {{ stop i = resume (i + 1000) }}
 
@@ -8125,12 +8114,12 @@ build_catch () = (via_catch () with passing) with {{ stop i = resume (i + 1000) 
 fun build_finally : Unit -> (Int -> Int needs {{Stop}})
 build_finally () = (via_finally () with passing) with {{ stop i = resume (i + 1000) }}
 
-fun build_spawn : Unit -> (Int -> Int needs {{Stop, Process, Actor Int}}) needs {{Process, Actor Int}}
+fun build_spawn : Unit -> (Int -> Int needs {{Process {{Stop}}, Actor Int}}) needs {{Process {{Stop}}, Actor Int}}
 build_spawn () = (via_spawn () with passing) with {{ stop i = resume (i + 1000) }}
 
 pub fun callback : Unit -> Int
 callback () =
-  {{ let f = build_callback (); f 20 + 100 }} with {{ stop i = resume (i + 1), scope f = resume (f ()) }}
+  ({{ let f = build_callback (); f 20 + 100 }} with {{ scope f = resume (f ()) }}) with {{ stop i = resume (i + 1) }}
 
 pub fun caught : Unit -> Int
 caught () = {{ let f = build_catch (); f 20 + 100 }} with {{ stop i = resume (i + 1) }}
@@ -8141,8 +8130,8 @@ cleanup () =
 
 pub fun spawned : Unit -> Int
 spawned () = {{
-  {{ let f = build_spawn (); f 20 + 100 }} with {{ stop i = resume (i + 1) }}
-}} with beam_actor
+  {{ let f = build_spawn (); f 20 + 100 }} with beam_actor
+}} with {{ stop i = resume (i + 1) }}
 "
     );
     let functions: Vec<String> = ["callback", "caught", "cleanup", "spawned"]
@@ -8605,20 +8594,19 @@ result () = {
     check_result_string("multi_arm_inline_resumes_once", src, "1111");
 }
 
-/// An operation that is passed a callback is not lifted (the meta
-/// continuation current when its arm resumes, after running the callback,
-/// cannot reach the continuation built when it was performed). It is
-/// performed inside the extent of the inner `with`; an arm for it further
-/// out that aborts throws through that `with`. It used to return its value
-/// to the inner `with` (1100).
+/// An operation that is passed a callback suspends to its handler like any
+/// other; an arm for it further out that aborts ends the inner `with` with
+/// the rest of the computation. It once returned its value to the inner
+/// `with` (1100). The arm never calls the callback, so nothing it would
+/// perform is needed.
 #[test]
 fn callback_operation_aborted_by_outer_handler() {
     let src = r#"module Main
 
 effect Ask { fun ask : Unit -> Int }
-effect Scope { fun scope : (Unit -> Int needs {..r}) -> Int needs {..r} }
+effect Scope {..r} { fun scope : (Unit -> Int needs {..r}) -> Int }
 
-fun inner : Unit -> Int needs {Scope}
+fun inner : Unit -> Int needs {Scope {Ask}}
 inner () = {
   let v = {
     let s = scope! (fun () -> ask! ())
@@ -8874,7 +8862,7 @@ import Std.Actor (Actor, Process, Monitor, ExitReason, beam_actor)
 
 effect Stop { fun stop : Int -> Int }
 
-fun watch : Unit -> String needs {Process, Actor Int, Monitor, Stop}
+fun watch : Unit -> String needs {Process {Stop}, Actor Int, Monitor}
 watch () = {
   let pid = spawn! (fun () -> {
     let _ = stop! 1
@@ -8891,7 +8879,7 @@ watch () = {
 }
 
 pub fun result : Unit -> String
-result () = (watch () with { stop _ = "aborted in the parent" }) with beam_actor
+result () = (watch () with beam_actor) with { stop _ = "aborted in the parent" }
 "#;
     check_result_string(
         "abort_across_processes",
@@ -9487,4 +9475,162 @@ result () = {
         main_src,
         "11,12,1003",
     );
+}
+
+// ---------------------------------------------------------------------------
+// Operations that carry a callback suspend to their handler like any other:
+// the arm runs at its own `with`, calls the callback there, and its
+// `resume` runs the rest of that `with`'s computation. A `with` between the
+// operation and its handler is part of that rest, whatever kind it is.
+// ---------------------------------------------------------------------------
+
+const CALLBACK_OPS: &str = r#"module Main
+
+effect Twice {..r} { fun twice : (Unit -> Int needs {..r}) -> Int }
+effect Ask { fun ask : Unit -> Int }
+effect Other { fun other : Unit -> Int }
+effect Stop { fun stop : Unit -> a }
+effect Scoped {..r} { fun scoped : (Unit -> Int needs {Ask, ..r}) -> Int }
+
+handler times_ten for Twice {
+  twice f = {
+    let s = resume (f ())
+    s * 10
+  }
+}
+
+handler doubled for Twice {
+  twice f = resume (f () * 2)
+}
+
+handler gives_ask for Scoped {
+  scoped f = resume ((f () with { ask () = resume 7 }) * 2)
+}
+
+fun two_shots : (Unit -> Int needs {Twice {..r}, ..r}) -> Int needs {..r}
+two_shots g = g () with {
+  twice f = {
+    let a = resume (f ())
+    let b = resume (f () + 1)
+    a * 1000 + b
+  }
+}
+
+fun with_finally : (Unit -> Int needs {Twice {..r}, ..r}) -> Int needs {..r}
+with_finally g = g () with {
+  twice f = {
+    let s = resume (f ())
+    s + 1000
+  } finally {
+    ()
+  }
+}
+
+# An unrelated `with` sits between `twice!` and its handler.
+fun unrelated : Unit -> Int needs {Twice {Ask}}
+unrelated () = {
+  let v = (twice! (fun () -> ask! ()) + other! ()) with {
+    other () = {
+      let r = resume 1
+      r
+    }
+  }
+  v + 100
+}
+
+fun tripled_other : Unit -> Int needs {Twice {Ask}}
+tripled_other () = (twice! (fun () -> ask! ()) + other! ()) with {
+  other () = {
+    let r = resume 1
+    r * 3
+  }
+}
+
+fun inner_abort : Unit -> Int needs {Twice {Ask}}
+inner_abort () = (twice! (fun () -> ask! ()) + stop! ()) with {
+  stop () = 99
+}
+
+fun scoped_user : Unit -> Int needs {Scoped {Other}}
+scoped_user () = scoped! (fun () -> ask! () + other! ())
+
+fun ask5 : (Unit -> Int needs {Ask, ..r}) -> Int needs {..r}
+ask5 g = g () with { ask () = resume 5 }
+
+pub fun result : Unit -> String
+result () = {
+  let a = ask5 (fun () -> unrelated () with times_ten)
+  let b = ask5 (fun () -> two_shots tripled_other)
+  let c = ask5 (fun () -> tripled_other () with doubled)
+  let d = ask5 (fun () -> with_finally tripled_other)
+  let e = ask5 (fun () -> two_shots inner_abort)
+  let f = (scoped_user () with gives_ask) with { other () = resume 100 }
+  show a <> "," <> show b <> "," <> show c <> "," <> show d <> "," <> show e <> "," <> show f
+}
+"#;
+
+/// The outer arm's code after its `resume` runs once the inner `with` has
+/// finished (1060, not 106); an arm that resumes twice gets both
+/// resumptions (18021), one in tail position the inner arm's work (33), a
+/// `finally` its cleanup, an inner abort ends only its own resumption
+/// (99099), and a callback gets the effects its type names from the arm
+/// and the rest from around the handler (214).
+#[test]
+fn callback_operations_suspend_to_their_handler() {
+    check_result_string(
+        "callback_operations_suspend",
+        CALLBACK_OPS,
+        "1060,18021,33,1018,99099,214",
+    );
+}
+
+/// What a callback performs reaches the handlers around the handler's
+/// `with`, also across a module boundary, where only the signatures say it.
+#[test]
+fn callback_rows_cross_module_boundaries() {
+    let lib = r#"module Lib
+
+pub effect Twice {..r} { fun twice : (Unit -> Int needs {..r}) -> Int }
+pub effect Ask { fun ask : Unit -> Int }
+
+pub handler times_ten for Twice {
+  twice f = {
+    let s = resume (f ())
+    s * 10
+  }
+}
+
+pub fun body : Unit -> Int needs {Twice {Ask}}
+body () = twice! (fun () -> ask! ()) + 1
+
+pub fun wrap : (Unit -> Int needs {..r}) -> Int needs {Twice {..r}}
+wrap f = twice! f
+"#;
+    let main_src = r#"module Main
+
+import Lib (Twice, Ask, times_ten, body, wrap)
+
+pub fun result : Unit -> String
+result () = {
+  let a = (body () with times_ten) with { ask () = resume 4 }
+  let b = (wrap (fun () -> ask! () * 2) with times_ten) with { ask () = resume 4 }
+  show a <> "," <> show b
+}
+"#;
+    check_cross_module(
+        "callback_rows_cross_module",
+        &[("lib/Lib.saga", lib)],
+        main_src,
+        "50,80",
+    );
+    let wrong_order = r#"module Main
+
+import Lib (Twice, Ask, times_ten, body)
+
+pub fun result : Unit -> String
+result () = show ((body () with { ask () = resume 4 }) with times_ten)
+"#;
+    let message =
+        typecheck_error_cross_module("callback_rows_cross_module_rejected", &[("lib/Lib.saga", lib)], wrong_order);
+    assert!(message.contains("Ask"), "{message}");
 }
